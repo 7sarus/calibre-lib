@@ -5,6 +5,8 @@ const OUTPUTS = {
     SUBMENUPREFIX: '     •',
     SUBMENUHOVEREDPREFIX: '   > •',
     HOVERPREFIX: ' >',
+
+    HEADBULKDOWNLOAD: '    [Books in Bulk Download Queue: {queuelength}]\n',
     
     CHECKED: `${ascii.BRIGHTGREEN}x${ascii.RESETCOLOR}`,
     UNCHECKED: ' ',
