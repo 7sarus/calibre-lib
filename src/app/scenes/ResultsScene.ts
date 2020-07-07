@@ -15,7 +15,8 @@ import { ResultsSceneActionIDS } from '../../app/action-ids';
 import App, { Entry } from '../App';
 
 import { 
-    ResultsSceneListings
+    ResultsSceneOptionListings,
+    ResultsSceneSubListings
 } from '../action-templates';
 
 export default abstract class ResultsScene {
@@ -24,8 +25,20 @@ export default abstract class ResultsScene {
     public static show(entries: Entry[]): void {
         TitleScene.show();
 
+        let options: Listing[] = ResultsSceneOptionListings.map(
+            (listing: UITypes.ComponentParams) => (
+                new Listing({
+                    title: listing.title,
+                    value: listing.value,
+                    actionID: listing.actionID,
+                    color: listing.color,
+                    hovercolor: listing.hovercolor
+                })
+            )
+        );
+
         let listings: Dropdown[] = entries.map((e: Entry) => {
-            let sublistings: UITypes.Listing[] = ResultsSceneListings.map(
+            let sublistings: UITypes.Listing[] = ResultsSceneSubListings.map(
                 (listing: UITypes.ComponentParams) => (
                     new Listing({
                         title: listing.title,
@@ -58,9 +71,10 @@ export default abstract class ResultsScene {
             return dropdown;
         });
 
+
         this.list.setContainerWidth(60);
         this.list.setXY(2, 7);
-        this.list.attachListingArr(listings, CONFIG.UI_PAGE_SIZE);
+        this.list.attachListingArr([...options, ...listings], CONFIG.UI_PAGE_SIZE);
         this.list.show();
 
         this.list.attachOnSublistReturnFn((dropdownlist: DropdownList, sublistReturnObject: UITypes.ReturnObject) => {
