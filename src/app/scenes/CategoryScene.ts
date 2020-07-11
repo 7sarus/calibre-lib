@@ -23,6 +23,9 @@ export default abstract class CategoryScene extends Scene {
 
         TitleScene.show();
 
+        this.headText.setXY(1, 5)
+        this.attachText(this.headText)
+
         let listings: UITypes.Listing[] = CategorySceneListings.map(
             (e: UITypes.ComponentParams) => (
                 new Listing({
@@ -39,9 +42,6 @@ export default abstract class CategoryScene extends Scene {
         this.list.attachListingArr(listings, CONFIG.UI_PAGE_SIZE);
         this.list.show();
         this.list.showInfo();
-
-        this.headText.setXY(1, 5)
-        this.attachText(this.headText)
     }
 
     public static hide(): void {
