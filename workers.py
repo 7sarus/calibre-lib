@@ -23,6 +23,22 @@ except ImportError:
 def sanitize_filename(name):
     return re.sub(r"[\\/*?:\"<>|]", "", str(name)).strip()[:100]
 
+
+def reserve_destination(download_dir, safe_title, safe_author, ext):
+    """Atomically reserves a unique path so parallel downloads cannot collide."""
+    base = f"{safe_title} - {safe_author}"
+    suffix = 0
+    while True:
+        name = f"{base}.{ext}" if suffix == 0 else f"{base} ({suffix}).{ext}"
+        path = os.path.join(download_dir, name)
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            suffix += 1
+            continue
+        os.close(fd)
+        return path
+
 # --- END IMPORTS ---
 
 class SearchWorker(QThread):
@@ -379,7 +395,9 @@ class CoverFetchWorker(QThread):
                     referer = f"{u_parsed.scheme}://{u_parsed.netloc}/"
                     b.addheaders = [("User-Agent", scraper.USER_AGENT), ("Referer", referer)]
                     resp = b.open(u, timeout=4)
-                    chunk = resp.read()
+                    chunk = resp.read(10 * 1024 * 1024 + 1)
+                    if len(chunk) > 10 * 1024 * 1024:
+                        continue
                     if chunk and len(chunk) > 300 and not chunk.startswith(b"<!DOCTYPE") and not chunk.startswith(b"<html"):
                         data = chunk
                         break
@@ -429,6 +447,13 @@ class BulkDownloadWorker(QThread):
         self._is_aborted = True
 
     def run(self):
+        try:
+            self._run_download()
+        except Exception as e:
+            print(f"[LibGen Plugin] Bulk download worker crashed: {e}")
+            self.all_done.emit([], 0, bool(self._is_aborted))
+
+    def _run_download(self):
         mirrors = get_mirrors()
         timeout = int(prefs.get("timeout", 20))
         scraper = get_scraper(mirrors=mirrors, timeout=timeout)
@@ -441,12 +466,18 @@ class BulkDownloadWorker(QThread):
         try:
             downloaded_items = []
             fail_count = 0
+            retry_pass = 0
+            completed_indices = set()
 
             while not self._is_aborted:
                 fail_count = 0
-                any_processed = False
 
-                pending_items = [(idx, i) for idx, i in enumerate(self.items) if i.get("status") not in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)") and (self.target_indices is None or idx in self.target_indices)]
+                pending_items = [
+                    (idx, i) for idx, i in enumerate(self.items)
+                    if idx not in completed_indices
+                    and i.get("status") not in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)")
+                    and (self.target_indices is None or idx in self.target_indices)
+                ]
                 total_pending = len(pending_items)
                 current_num = [0]
                 dl_lock = threading.Lock()
@@ -473,15 +504,11 @@ class BulkDownloadWorker(QThread):
                         self.log_message.emit(f"[{ts}] [{c_num}/{total_pending}] Starting: \"{short_title}\"")
                         self.item_status.emit(idx, "Resolving mirror link...")
 
-                        ext = (getattr(book, "extension", None) or "epub").lower()
+                        # Mirror-supplied extension is untrusted: strip path characters
+                        ext = re.sub(r"[^A-Za-z0-9]", "", getattr(book, "extension", None) or "epub").lower()[:8] or "epub"
                         safe_title = sanitize_filename(getattr(book, "title", None) or "Unknown")
                         safe_author = sanitize_filename(getattr(book, "author", None) or "Unknown")
-                        base_dest_file = os.path.join(download_dir, f"{safe_title} - {safe_author}.{ext}")
-                        dest_file = base_dest_file
-                        suffix = 1
-                        while os.path.exists(dest_file):
-                            dest_file = os.path.join(download_dir, f"{safe_title} - {safe_author} ({suffix}).{ext}")
-                            suffix += 1
+                        dest_file = reserve_destination(download_dir, safe_title, safe_author, ext)
 
                         def on_progress(bytes_read, total, speed_kb=0.0):
                             self.item_progress.emit(idx, bytes_read, total, float(speed_kb))
@@ -491,8 +518,13 @@ class BulkDownloadWorker(QThread):
 
                         try:
                             cur_backend = get_active_backend()
-                            allow_br = (cur_backend == "dual" and prefs.get("bookracy_auto_retry_failed", True))
-                            force_br = bool(item.get("force_bookracy", False))
+                            bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
+                            allow_br = (
+                                bookracy_enabled
+                                and cur_backend == "dual"
+                                and prefs.get("bookracy_auto_retry_failed", True)
+                            )
+                            force_br = bool(item.get("force_bookracy", False)) and bookracy_enabled
                             dest_path, cover_url = scraper.resolve_and_download(
                                 book.detail_url,
                                 dest_file,
@@ -509,6 +541,7 @@ class BulkDownloadWorker(QThread):
                             )
                             self.item_status.emit(idx, f"✓ Downloaded (Pending Review)|{dest_path}")
                             with dl_lock:
+                                completed_indices.add(idx)
                                 downloaded_items.append({
                                     "index": idx,
                                     "book": book,
@@ -527,6 +560,11 @@ class BulkDownloadWorker(QThread):
                                 return
                             self.item_status.emit(idx, f"Failed: {err_msg[:40]}")
                             on_log(f"✗ Failed to download \"{short_title}\": {err_msg}")
+                            if os.path.exists(dest_file) and os.path.getsize(dest_file) == 0:
+                                try:
+                                    os.remove(dest_file)
+                                except Exception:
+                                    pass
                             with dl_lock:
                                 fail_count_ref[0] += 1
 
@@ -549,14 +587,23 @@ class BulkDownloadWorker(QThread):
 
                 if not self.auto_retry or fail_count == 0 or self._is_aborted:
                     break
-            
-                if self.auto_retry and fail_count > 0:
+
+                retry_pass += 1
+                if retry_pass > 2:
                     t_now = time.strftime('%H:%M:%S')
-                    self.log_message.emit(f"[{t_now}] ↻ Auto-retry enabled. Retrying {fail_count} failed item(s) in 3 seconds...")
-                    for _ in range(30):
-                        if self._is_aborted:
-                            break
-                        time.sleep(0.1)
+                    self.log_message.emit(
+                        f"[{t_now}] ↻ Auto-retry limit reached (2 passes). {fail_count} item(s) still failed."
+                    )
+                    break
+
+                t_now = time.strftime('%H:%M:%S')
+                self.log_message.emit(
+                    f"[{t_now}] ↻ Auto-retry pass {retry_pass}/2. Retrying {fail_count} failed item(s) in 3 seconds..."
+                )
+                for _ in range(30):
+                    if self._is_aborted:
+                        break
+                    time.sleep(0.1)
 
             self.all_done.emit(downloaded_items, fail_count, bool(self._is_aborted))
         finally:

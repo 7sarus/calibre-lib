@@ -443,6 +443,12 @@ class LibgenDialog(QDialog):
         self.save_timer.setInterval(500)
         self.save_timer.timeout.connect(self._do_save_all_field_preferences)
 
+        # Debounce timer for queue persistence (avoid writing prefs on every row change)
+        self.queue_save_timer = QTimer(self)
+        self.queue_save_timer.setSingleShot(True)
+        self.queue_save_timer.setInterval(800)
+        self.queue_save_timer.timeout.connect(self._do_save_queue)
+
         # In-memory cover cache and text loading animation timer
         self.cover_cache = OrderedDict()
         self.cover_anim_timer = QTimer(self)
@@ -1618,6 +1624,9 @@ class LibgenDialog(QDialog):
         query = self.search_input.text().strip()
         if not query:
             return
+        if hasattr(self, "search_worker") and self.search_worker and self.search_worker.isRunning():
+            self.status_label.setText("A search is already running. Stop it before starting another.")
+            return
 
         append_search_history(query)
         self.setup_search_completer()
@@ -1803,6 +1812,7 @@ class LibgenDialog(QDialog):
         self.search_btn.setEnabled(False)
 
         total_recs = len(self.selected_books)
+        self._queue_search_total = total_recs
         if hasattr(self, "search_progress_bar"):
             self.search_progress_bar.setVisible(True)
             self.search_progress_bar.setRange(0, total_recs)
@@ -1869,14 +1879,16 @@ class LibgenDialog(QDialog):
         self.append_log(f"[Search Queue] {status_msg}")
 
     def on_search_queue_record_finished(self, record_info, matched_books):
-        # Remove finished record from selected_books so pause/resume only processes remaining items
+        # Remove exactly one finished record so pause/resume only processes remaining items
         if hasattr(self, "selected_books") and self.selected_books and isinstance(record_info, dict):
             r_isbn = record_info.get("isbn", "").strip()
             r_title = record_info.get("title", "").strip().lower()
-            self.selected_books = [
-                b for b in self.selected_books
-                if not (r_isbn and b.get("isbn", "").strip() == r_isbn or (not r_isbn and r_title and b.get("title", "").strip().lower() == r_title))
-            ]
+            for i, b in enumerate(self.selected_books):
+                if (r_isbn and b.get("isbn", "").strip() == r_isbn) or (
+                    not r_isbn and r_title and b.get("title", "").strip().lower() == r_title
+                ):
+                    del self.selected_books[i]
+                    break
             if hasattr(self, "update_search_queue_bar"):
                 self.update_search_queue_bar()
 
@@ -1909,7 +1921,7 @@ class LibgenDialog(QDialog):
         # Highlight/select all rows so user can easily review and click 'Add to Queue' or deselect
         self.results_table.selectAll()
 
-        msg = f"✓ Found {len(all_results)} match(es) across {matched_cnt} of {len(self.selected_books)} record(s)."
+        msg = f"✓ Found {len(all_results)} match(es) across {matched_cnt} of {getattr(self, '_queue_search_total', len(self.selected_books))} record(s)."
         if failed_cnt > 0:
             msg += f" ({failed_cnt} with 0 matches added to Pending)"
         self.status_label.setText(msg)
@@ -1924,7 +1936,7 @@ class LibgenDialog(QDialog):
             self,
             "Parallel Search Complete",
             f"Parallel search finished!\n\n"
-            f"• Records searched: {len(self.selected_books)}\n"
+            f"• Records searched: {getattr(self, '_queue_search_total', len(self.selected_books))}\n"
             f"• Matched records: {matched_cnt}\n"
             f"• Total artifacts found: {len(all_results)}\n"
             f"• Zero matches: {failed_cnt}\n\n"
@@ -2073,7 +2085,10 @@ class LibgenDialog(QDialog):
         # Extract the original index from UserRole instead of using the sorted row index
         selected_rows = set()
         for idx in self.results_table.selectedIndexes():
-            item = self.results_table.item(idx.row(), 0)
+            row = idx.row()
+            if self.results_table.isRowHidden(row):
+                continue
+            item = self.results_table.item(row, 0)
             if item is not None:
                 orig_idx = item.data(Qt.ItemDataRole.UserRole)
                 if orig_idx is not None:
@@ -2100,7 +2115,7 @@ class LibgenDialog(QDialog):
         selected_rows = self.get_selected_result_rows()
         if not selected_rows:
             QMessageBox.information(self, "No Items Selected", "Please select one or more books in the results table.")
-            return
+            return []
 
         new_items = []
         queued_urls = set()
@@ -2136,11 +2151,30 @@ class LibgenDialog(QDialog):
         self.search_input.setFocus()
         self.search_input.selectAll()
 
-    def download_selected_now(self):
-        self.queue_selected_results()
-        self.start_bulk_download()
+        return [
+            idx for idx, q in enumerate(self.queue_manager)
+            if isinstance(q, dict) and "book" in q
+            and getattr(q["book"], "detail_url", None) in queued_urls
+        ]
 
-    def save_queue(self):
+    def download_selected_now(self):
+        target_indices = self.queue_selected_results()
+        if not target_indices:
+            return
+        self.start_bulk_download(target_indices)
+
+    def save_queue(self, immediate=False):
+        if immediate:
+            if hasattr(self, "queue_save_timer") and self.queue_save_timer.isActive():
+                self.queue_save_timer.stop()
+            self._do_save_queue()
+            return
+        if hasattr(self, "queue_save_timer"):
+            self.queue_save_timer.start()
+        else:
+            self._do_save_queue()
+
+    def _do_save_queue(self):
         saved = []
         for q in self.queue_manager:
             bk = q.get("book")
@@ -2502,11 +2536,30 @@ class LibgenDialog(QDialog):
         self.update_mirror_combobox()
         self.status_label.setText(f"Added custom mirror: {added_url}")
 
-        # Test new mirror immediately in background
-        scraper = LibgenScraper(timeout=8)
-        is_ok, ms, kb_s, speed_str, msg = scraper.ping_mirror(added_url, timeout=8)
-        self.mirror_health[added_url] = (is_ok, ms, kb_s, speed_str, msg)
+        # Test new mirror immediately in background without freezing the UI.
+        self.mirror_health[added_url] = (False, 0, 0.0, "…", "Testing...")
         self.populate_mirrors_table()
+
+        class _SingleMirrorPing(QThread):
+            tested = pyqtSignal(str, bool, int, float, str, str)
+
+            def __init__(self, mirror_url, parent=None):
+                super().__init__(parent)
+                self.mirror_url = mirror_url
+
+            def run(self):
+                scraper = LibgenScraper(timeout=8)
+                is_ok, ms, kb_s, speed_str, msg = scraper.ping_mirror(self.mirror_url, timeout=8)
+                self.tested.emit(self.mirror_url, is_ok, ms, kb_s, speed_str, msg)
+
+        worker = _SingleMirrorPing(added_url, self)
+        worker.tested.connect(self.on_mirror_tested)
+        worker.finished.connect(worker.deleteLater)
+        worker.start()
+        if not hasattr(self, "_mirror_ping_workers"):
+            self._mirror_ping_workers = []
+        self._mirror_ping_workers.append(worker)
+        worker.finished.connect(lambda w=worker: self._mirror_ping_workers.remove(w) if w in self._mirror_ping_workers else None)
 
     def remove_mirror_handler(self, url):
         remove_custom_mirror(url)
@@ -2574,9 +2627,12 @@ class LibgenDialog(QDialog):
             self.field_combo.setCurrentIndex(idx)
 
         if reset_filters_to_default:
-            l_idx = self.lang_combo.findText("Any")
-            if l_idx >= 0:
-                self.lang_combo.setCurrentIndex(l_idx)
+            if hasattr(self.lang_combo, "add_checkable_items"):
+                self.lang_combo.add_checkable_items(SUPPORTED_LANGUAGES, ["Any"])
+            else:
+                l_idx = self.lang_combo.findText("Any")
+                if l_idx >= 0:
+                    self.lang_combo.setCurrentIndex(l_idx)
 
             fmt_idx = self.format_combo.findText("Any")
             if fmt_idx >= 0:
@@ -2954,13 +3010,16 @@ class LibgenDialog(QDialog):
                 self.set_tab_text_for_widget(getattr(self, "tab_queue", None), f"Downloads ({remaining} left)" if remaining > 0 else f"Downloads ({len(self.queue_manager)})")
 
     def import_books_to_library(self, file_paths):
-        """Batch import downloaded books into Calibre library."""
+        """Batch import downloaded books into Calibre library.
+
+        Returns (imported_paths, error_message). imported_paths contains only
+        the normalised files actually handed to Calibre; it is empty on error.
+        """
         if not file_paths:
-            return
+            return [], "No files selected for import."
         file_paths = [os.path.abspath(os.path.expanduser(p)) for p in file_paths if p and os.path.isfile(p)]
         if not file_paths:
-            QMessageBox.warning(self, "Import Failed", "Downloaded files were not readable from the selected folder.")
-            return
+            return [], "Downloaded files were not readable from the selected folder."
         try:
             if hasattr(self.gui, "iactions") and "Add Books" in self.gui.iactions:
                 add_action = self.gui.iactions["Add Books"]
@@ -2973,6 +3032,8 @@ class LibgenDialog(QDialog):
                 Adder(file_paths, db=self.gui.current_db, parent=self.gui)
         except Exception as e:
             print(f"[LibGen Plugin] Failed to auto-import books: {e}")
+            return [], str(e)
+        return file_paths, ""
 
     def on_bulk_all_done(self, downloaded_items, fail_count, is_aborted):
         if hasattr(self, "pause_download_btn"):
@@ -3123,9 +3184,15 @@ class LibgenDialog(QDialog):
         if review_dlg.exec() == QDialog.DialogCode.Accepted and review_dlg.approved_items:
             approved = review_dlg.approved_items
             file_paths = [it["file_path"] for it in approved]
-            self.import_books_to_library(file_paths)
+            imported_paths, import_err = self.import_books_to_library(file_paths)
+            imported_set = {
+                os.path.abspath(os.path.expanduser(p)) for p in imported_paths
+            }
 
-            approved_indices = set(it["index"] for it in approved)
+            approved_indices = {
+                it["index"] for it in approved
+                if os.path.abspath(os.path.expanduser(it["file_path"])) in imported_set
+            }
             for it in downloaded_items:
                 idx = it["index"]
                 if idx in approved_indices:
@@ -3135,12 +3202,21 @@ class LibgenDialog(QDialog):
                     self.queue_manager[idx]["status"] = "Downloaded (Not Imported)"
                     self.queue_table.setItem(idx, 4, QTableWidgetItem("Downloaded (Not Imported)"))
 
-            self.status_label.setText(f"Successfully added {len(approved)} book(s) to Calibre library.")
-            QMessageBox.information(
-                self,
-                "Import Complete",
-                f"Successfully added {len(approved)} book(s) into your Calibre library."
-            )
+            if import_err:
+                self.status_label.setText("Import failed. Downloaded books held in queue.")
+                QMessageBox.warning(
+                    self,
+                    "Import Failed",
+                    f"Could not import the selected books:\n{import_err}\n\n"
+                    "The downloaded files are still in the download folder.",
+                )
+            else:
+                self.status_label.setText(f"Successfully added {len(approved_indices)} book(s) to Calibre library.")
+                QMessageBox.information(
+                    self,
+                    "Import Complete",
+                    f"Successfully added {len(approved_indices)} book(s) into your Calibre library."
+                )
         else:
             for it in downloaded_items:
                 idx = it["index"]
@@ -3212,7 +3288,7 @@ class LibgenDialog(QDialog):
             prefs["selected_mirror"] = m_text
         prefs["dialog_width"] = self.width()
         prefs["dialog_height"] = self.height()
-        self.save_queue()
+        self.save_queue(immediate=True)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -3220,13 +3296,14 @@ class LibgenDialog(QDialog):
 
     def closeEvent(self, event):
         # Stop all timers
-        for timer_name in ['save_timer', 'neko_timer', 'cover_anim_timer', 'version_click_timer']:
+        for timer_name in ['save_timer', 'queue_save_timer', 'neko_timer', 'cover_anim_timer', 'version_click_timer']:
             t = getattr(self, timer_name, None)
             if t:
                 t.stop()
 
         self._do_save_all_field_preferences()
         self.save_header_states()
+        self.save_queue(immediate=True)
 
         # Handle UI confirmation if downloading
         if self.download_worker and self.download_worker.isRunning():

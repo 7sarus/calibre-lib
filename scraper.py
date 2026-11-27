@@ -47,6 +47,17 @@ _RE_MD5 = re.compile(r'(?i)(?:md5=|[/\\])([a-f0-9]{32})\b')
 _RE_WORD = re.compile(r'\w+')
 _RE_MIRROR = re.compile(r"^https?://(?:(?:www\.)?libgen\.[a-z]{2,}|api\.bookracy\.com)(?::\d+)?/?$", re.IGNORECASE)
 
+_MAX_HTML_BYTES = 8 * 1024 * 1024
+_MAX_JSON_BYTES = 1024 * 1024
+
+
+def _read_capped(resp, limit):
+    """Reads a response body but refuses anything larger than limit bytes."""
+    data = resp.read(limit + 1)
+    if len(data) > limit:
+        raise Exception(f"Response exceeded {limit} bytes")
+    return data
+
 
 def _clean_mirror_url(url):
     clean = (url or "").strip().rstrip("/")
@@ -109,7 +120,7 @@ class LibgenScraper:
         try:
             req = urllib.request.Request("https://open-slum.org/libgen.html", headers={"User-Agent": LibgenScraper.USER_AGENT})
             with urllib.request.urlopen(req, timeout=10) as resp:
-                html = resp.read().decode("utf-8")
+                html = _read_capped(resp, _MAX_HTML_BYTES).decode("utf-8")
                 # find all <a ... href="https://libgen.*"...>
                 matches = re.findall(r'href="(https://libgen\.[a-z]+)"', html, re.IGNORECASE)
                 for m in matches:
@@ -148,23 +159,12 @@ class LibgenScraper:
 
     def _get_browser(self):
         """Returns a thread-local cached browser instance for connection reuse."""
-        import ssl
         b = getattr(_thread_local, "browser", None)
         if b is None:
             b = browser()
             b.set_handle_robots(False)
             b.set_handle_refresh(False)
             b.set_handle_equiv(False)
-            
-            # Disable SSL verification for shady mirrors
-            try:
-                context = ssl._create_unverified_context()
-                import urllib.request
-                import mechanize
-                b.set_ca_data(context=context)
-            except Exception:
-                pass
-            
             b.addheaders = [("User-Agent", self.USER_AGENT)]
             _thread_local.browser = b
         return b
@@ -278,7 +278,7 @@ class LibgenScraper:
                 with self._open_url(b, search_url, timeout=self.timeout) as resp:
                     if found_event.is_set() or (abort_check and abort_check()):
                         return None, mirror
-                    content = resp.read()
+                    content = _read_capped(resp, _MAX_HTML_BYTES)
                 
                 if "api.bookracy.com" in mirror.lower():
                     import json
@@ -423,6 +423,7 @@ class LibgenScraper:
             rows = table.find_all("tr")
             for r in rows:
                 cells = r.find_all("td")
+                first_link = None
                 author, publisher, year, language, pages, size, extension = "", "", "", "", "", "", ""
                 detail_url = ""
                 
@@ -684,7 +685,7 @@ class LibgenScraper:
         
         try:
             with self._open_url(b, detail_url, timeout=t) as resp:
-                soup = BeautifulSoup(resp.read(), HTML_PARSER)
+                soup = BeautifulSoup(_read_capped(resp, _MAX_HTML_BYTES), HTML_PARSER)
 
             # Extract direct get.php link
             get_link = soup.select_one('a[href*="get.php"]')
@@ -739,48 +740,60 @@ class LibgenScraper:
 
         req = mechanize.Request(download_url, headers=headers)
         dl_timeout = max(self.timeout * 3, 60) if is_bookracy else self.timeout * 3
-        with self._open_url(b, req, timeout=dl_timeout) as resp:
-            total_bytes = 0
-            try:
-                total_bytes = int(resp.headers.get("Content-Length", 0))
-            except (ValueError, TypeError):
+        tmp_path = f"{destination_path}.tmp"
+        try:
+            with self._open_url(b, req, timeout=dl_timeout) as resp:
                 total_bytes = 0
-    
-            bytes_read = 0
-            chunk_size = 512 * 1024  # 512 KB buffer for high-throughput streaming
-            start_time = time.time()
+                try:
+                    total_bytes = int(resp.headers.get("Content-Length", 0))
+                except (ValueError, TypeError):
+                    total_bytes = 0
 
-            last_cb_time = 0.0
-    
-            with open(destination_path, "wb") as f:
-                while True:
-                    if abort_check and abort_check():
-                        raise Exception("Stopped by user")
-                    chunk = resp.read(chunk_size)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    bytes_read += len(chunk)
-                    if progress_callback:
-                        now = time.time()
-                        if now - last_cb_time >= 0.1 or bytes_read == total_bytes:
-                            elapsed = now - start_time
-                            speed_kb = (bytes_read / 1024) / elapsed if elapsed > 0 else 0
-                            progress_callback(bytes_read, total_bytes, speed_kb)
-                            last_cb_time = now
+                bytes_read = 0
+                chunk_size = 512 * 1024  # 512 KB buffer for high-throughput streaming
+                start_time = time.time()
 
-            if bytes_read == 0 or (total_bytes > 0 and bytes_read != total_bytes):
-                raise Exception(f"Incomplete download: got {bytes_read}/{total_bytes} bytes")
-            if progress_callback:
-                elapsed = max(time.time() - start_time, 0.001)
-                progress_callback(bytes_read, total_bytes or bytes_read, bytes_read / 1024 / elapsed)
-    
-            elapsed = time.time() - start_time
-            if elapsed > 0 and bytes_read > 0:
-                final_speed_kb = (bytes_read / 1024.0) / elapsed
-                self._record_cdn_speed(download_url, final_speed_kb)
-    
-            return destination_path
+                last_cb_time = 0.0
+
+                with open(tmp_path, "wb") as f:
+                    while True:
+                        if abort_check and abort_check():
+                            raise Exception("Stopped by user")
+                        chunk = resp.read(chunk_size)
+                        if not chunk:
+                            break
+                        f.write(chunk)
+                        bytes_read += len(chunk)
+                        if progress_callback:
+                            now = time.time()
+                            if now - last_cb_time >= 0.1 or bytes_read == total_bytes:
+                                elapsed = now - start_time
+                                speed_kb = (bytes_read / 1024) / elapsed if elapsed > 0 else 0
+                                progress_callback(bytes_read, total_bytes, speed_kb)
+                                last_cb_time = now
+
+                if bytes_read == 0 or (total_bytes > 0 and bytes_read != total_bytes):
+                    raise Exception(f"Incomplete download: got {bytes_read}/{total_bytes} bytes")
+
+                # Only publish the file after the whole stream verified.
+                os.replace(tmp_path, destination_path)
+
+                if progress_callback:
+                    elapsed = max(time.time() - start_time, 0.001)
+                    progress_callback(bytes_read, total_bytes or bytes_read, bytes_read / 1024 / elapsed)
+
+                elapsed = time.time() - start_time
+                if elapsed > 0 and bytes_read > 0:
+                    final_speed_kb = (bytes_read / 1024.0) / elapsed
+                    self._record_cdn_speed(download_url, final_speed_kb)
+
+                return destination_path
+        except Exception:
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+            raise
 
     def _record_cdn_speed(self, stream_url, speed_kb):
         host = urlparse(stream_url or "").netloc
@@ -1198,7 +1211,7 @@ class LibgenScraper:
             b = self._get_browser()
             query_url = f"{target_mirror}/index.php?req={quote_plus(clean_title)}&columns%5B%5D=t&res=10"
             with self._open_url(b, query_url, timeout=8) as resp:
-                html = resp.read()
+                html = _read_capped(resp, _MAX_HTML_BYTES)
             soup = BeautifulSoup(html, HTML_PARSER)
             candidate_books = self._parse_search_page(soup, target_mirror)
 
@@ -1548,7 +1561,7 @@ class LibgenScraper:
     
                 # 2. Download transfer rate (bandwidth test on small payload)
                 t_dl_start = time.time()
-                data = resp.read()
+                data = _read_capped(resp, _MAX_HTML_BYTES)
                 dl_time = max(time.time() - t_dl_start, 0.005)
                 bytes_read = len(data)
 
@@ -1559,7 +1572,7 @@ class LibgenScraper:
                         asset_url = urljoin(url + "/", test_asset.lstrip("/"))
                         t_sub = time.time()
                         with self._open_url(b, asset_url, timeout=timeout) as sub_resp:
-                            sub_data = sub_resp.read()
+                            sub_data = _read_capped(sub_resp, _MAX_HTML_BYTES)
                             sub_time = max(time.time() - t_sub, 0.005)
                         if len(sub_data) > bytes_read:
                             bytes_read = len(sub_data)
@@ -1639,7 +1652,7 @@ class BookracyProvider:
                 b.addheaders = list(headers.items())
                 query_url = f"{self.MIRROR_URL}/api/books?query={quote_plus(current_md5)}&limit=3&page=1&lang=all"
                 with self.scraper._open_url(b, query_url, timeout=8) as resp:
-                    data = json.loads(resp.read())
+                    data = json.loads(_read_capped(resp, _MAX_JSON_BYTES))
                     books = self.parse_books_json(data)
                     for bk in books:
                         if bk.md5 == current_md5.lower() and bk.detail_url:
@@ -1665,7 +1678,7 @@ class BookracyProvider:
                 b.addheaders = list(headers.items())
                 query_url = f"{self.MIRROR_URL}/api/books?query={quote_plus(search_terms)}&limit=5&page=1&lang=all"
                 with self.scraper._open_url(b, query_url, timeout=10) as resp:
-                    data = json.loads(resp.read())
+                    data = json.loads(_read_capped(resp, _MAX_JSON_BYTES))
                     books = self.parse_books_json(data)
 
                     target_ext = (ext or "").lower()
@@ -1730,7 +1743,7 @@ class BookracyProvider:
 
         try:
             with self.scraper._open_url(b, search_url, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                data = json.loads(_read_capped(resp, _MAX_JSON_BYTES).decode("utf-8"))
                 raw_books = self.parse_books_json(data)
         except Exception as e:
             if progress_callback:
@@ -1816,13 +1829,18 @@ class DualEngineProvider:
     def search(self, query, **kwargs):
         results = self.libgen.search(query, **kwargs)
         if not results:
-            log_cb = kwargs.get("log_callback")
-            if log_cb:
-                try:
-                    log_cb("LibGen returned 0 results. Fallback searching Bookracy...")
-                except Exception:
-                    pass
-            results = self.bookracy.search(query, **kwargs)
+            try:
+                from calibre_plugins.libgen_store.config import prefs
+            except ImportError:
+                from config import prefs
+            if bool(prefs.get("bookracy_enabled", True)):
+                log_cb = kwargs.get("log_callback")
+                if log_cb:
+                    try:
+                        log_cb("LibGen returned 0 results. Fallback searching Bookracy...")
+                    except Exception:
+                        pass
+                results = self.bookracy.search(query, **kwargs)
         return results
 
     def resolve_and_download(self, detail_url, destination_path, **kwargs):
@@ -1834,6 +1852,12 @@ class DualEngineProvider:
             return self.libgen.resolve_and_download(detail_url, destination_path, **libgen_kwargs)
         except Exception as e:
             if not kwargs.get("allow_bookracy", True):
+                raise e
+            try:
+                from calibre_plugins.libgen_store.config import prefs
+            except ImportError:
+                from config import prefs
+            if not bool(prefs.get("bookracy_enabled", True)):
                 raise e
             cb = kwargs.get("log_callback")
             if cb:
@@ -1867,7 +1891,17 @@ def get_scraper(backend=None, mirrors=None, timeout=20):
             except Exception:
                 backend = "libgen"
 
-    if backend == "bookracy":
+    try:
+        from calibre_plugins.libgen_store.config import prefs
+        bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
+    except Exception:
+        try:
+            from config import prefs
+            bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
+        except Exception:
+            bookracy_enabled = True
+
+    if backend == "bookracy" and bookracy_enabled:
         return BookracyProvider(timeout=timeout)
     elif backend == "dual":
         return DualEngineProvider(mirrors=mirrors, timeout=timeout)

@@ -30,7 +30,7 @@ from qt.core import (
 # Plugin Version definitions
 PLUGIN_VERSION = (1, 9, 0)
 _BASE_VERSION_STR = "v1.90b"
-_BUILD_COMMIT = "169"
+_BUILD_COMMIT = "171"
 
 
 
@@ -116,15 +116,6 @@ prefs.defaults["max_search_history"] = 50
 prefs.defaults["max_download_history"] = 50
 prefs.defaults["history_retention_days"] = 30
 prefs.defaults["pending_searches"] = []
-prefs.defaults["hardcover_token"] = ""
-prefs.defaults["hardcover_match_mode"] = "ISBN Only"
-prefs.defaults["hardcover_max_queue_limit"] = 10
-prefs.defaults["hardcover_skip_in_library"] = True
-prefs.defaults["hardcover_shelves_cache"] = {}
-prefs.defaults["hardcover_books_cache"] = {}
-prefs.defaults["hardcover_dialog_width"] = 640
-prefs.defaults["hardcover_dialog_height"] = 460
-prefs.defaults["hardcover_books_table_header"] = ""
 prefs.defaults["review_dialog_width"] = 720
 prefs.defaults["review_dialog_height"] = 420
 prefs.defaults["review_table_header"] = ""
@@ -156,8 +147,11 @@ CATEGORIES = {
 def get_mirrors():
     """Returns an ordered list of unique mirrors, defaulting to lowest latency first."""
     backend = get_active_backend()
+    bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
     if backend == "bookracy":
-        return ["https://api.bookracy.com"]
+        if bookracy_enabled:
+            return ["https://api.bookracy.com"]
+        backend = "libgen"
 
     primary = normalize_mirror_url(prefs.get("primary_mirror", "https://libgen.li")) or "https://libgen.li"
     fallback_str = prefs.get("fallback_mirrors", "")
@@ -176,7 +170,7 @@ def get_mirrors():
         if m and m != "https://api.bookracy.com" and m not in pool:
             pool.append(m)
 
-    if backend == "dual" and "https://api.bookracy.com" not in pool:
+    if backend == "dual" and bookracy_enabled and "https://api.bookracy.com" not in pool:
         pool.append("https://api.bookracy.com")
 
     latencies = prefs.get("mirror_latencies", {})

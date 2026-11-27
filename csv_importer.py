@@ -1,6 +1,7 @@
 import os
 import re
 import csv
+import io
 
 from qt.core import (
     QDialog,
@@ -139,74 +140,88 @@ class CsvImportDialog(QDialog):
         books = []
         statuses = set()
         try:
-            with open(file_path, "r", encoding="utf-8-sig", errors="ignore") as f:
-                content = f.read()
-                f.seek(0)
+            with open(file_path, "rb") as f:
+                raw = f.read()
+            if raw.startswith(b"\xff\xfe") or raw.startswith(b"\xfe\xff"):
+                content = raw.decode("utf-16", errors="replace")
+            else:
+                content = raw.decode("utf-8-sig", errors="replace")
 
-                # Support plain text files containing one ISBN or Title per line
-                if not any(sep in content[:500] for sep in [",", "\t", ";"]):
-                    for line in content.splitlines():
-                        clean = line.strip()
-                        if clean and len(clean) >= 3:
-                            isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", clean)
-                            isbn = isbn_match.group(1) if isbn_match else ""
-                            books.append({
-                                "title": clean if not isbn else "",
-                                "author": "",
-                                "best_isbn": isbn,
-                                "isbn_13": isbn if len(isbn) == 13 else "",
-                                "isbn_10": isbn if len(isbn) == 10 else "",
-                                "release_year": "",
-                                "csv_status": "",
-                            })
+            # Support plain text files containing one ISBN or Title per line
+            if not any(sep in content[:500] for sep in [",", "\t", ";"]):
+                for line in content.splitlines():
+                    clean = line.strip()
+                    if not clean or len(clean) < 3:
+                        continue
+                    if clean.lower() in {"title", "isbn", "titles"}:
+                        continue
+                    normalized = re.sub(r"[\s\-]", "", clean.upper())
+                    isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", normalized)
+                    isbn = isbn_match.group(1) if isbn_match else ""
+                    books.append({
+                        "title": clean if not isbn else "",
+                        "author": "",
+                        "best_isbn": isbn,
+                        "isbn_13": isbn if len(isbn) == 13 else "",
+                        "isbn_10": isbn if len(isbn) == 10 else "",
+                        "release_year": "",
+                        "csv_status": "",
+                    })
+            else:
+                sample = content[:4096]
+                try:
+                    dialect = csv.Sniffer().sniff(sample) if sample.strip() else csv.excel
+                except csv.Error:
+                    dialect = csv.excel
+                reader = csv.reader(io.StringIO(content), dialect=dialect)
+                rows = list(reader)
+
+                if not rows:
+                    return
+
+                header = [str(c).strip().lower() for c in rows[0]]
+                has_header = any(
+                    h in ["title", "author", "isbn", "isbn13", "isbn10", "book id", "year", "status", "exclusive shelf", "shelf", "read status"]
+                    for h in header
+                )
+
+                title_col = -1
+                author_col = -1
+                isbn_col = -1
+                year_col = -1
+                status_col = -1
+
+                if has_header:
+                    for idx, h in enumerate(header):
+                        if title_col < 0 and "title" in h:
+                            title_col = idx
+                        elif author_col < 0 and ("author" in h or "creator" in h):
+                            author_col = idx
+                        elif isbn_col < 0 and ("isbn" in h or "identifier" in h):
+                            isbn_col = idx
+                        elif year_col < 0 and ("year" in h or "date" in h or "published" in h):
+                            year_col = idx
+                        elif status_col < 0 and ("status" in h or "shelf" in h or "state" in h):
+                            status_col = idx
+                    data_rows = rows[1:]
                 else:
-                    sniffer = csv.Sniffer()
-                    dialect = sniffer.sniff(content[:2048]) if content.strip() else csv.excel
-                    reader = csv.reader(content.splitlines(), dialect=dialect)
-                    rows = list(reader)
+                    data_rows = rows
 
-                    if not rows:
-                        return
+                for r in data_rows:
+                    if not r:
+                        continue
+                    row_str = " ".join(str(c) for c in r)
+                    normalized = re.sub(r"[\s\-]", "", row_str.upper())
+                    isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", normalized)
+                    isbn = isbn_match.group(1) if isbn_match else ""
 
-                    header = [str(c).strip().lower() for c in rows[0]]
-                    has_header = any(h in ["title", "author", "isbn", "isbn13", "isbn10", "book id", "year", "status", "exclusive shelf", "shelf", "read status"] for h in header)
+                    title = r[title_col].strip() if 0 <= title_col < len(r) else ""
+                    author = r[author_col].strip() if 0 <= author_col < len(r) else ""
+                    year = r[year_col].strip() if 0 <= year_col < len(r) else ""
+                    csv_status = r[status_col].strip() if 0 <= status_col < len(r) else ""
 
-                    title_col = -1
-                    author_col = -1
-                    isbn_col = -1
-                    year_col = -1
-                    status_col = -1
-
-                    if has_header:
-                        for idx, h in enumerate(header):
-                            if title_col < 0 and "title" in h:
-                                title_col = idx
-                            elif author_col < 0 and ("author" in h or "creator" in h):
-                                author_col = idx
-                            elif isbn_col < 0 and ("isbn" in h or "identifier" in h):
-                                isbn_col = idx
-                            elif year_col < 0 and ("year" in h or "date" in h or "published" in h):
-                                year_col = idx
-                            elif status_col < 0 and ("status" in h or "shelf" in h or "state" in h):
-                                status_col = idx
-                        data_rows = rows[1:]
-                    else:
-                        data_rows = rows
-
-                    for r in data_rows:
-                        if not r:
-                            continue
-                        row_str = " ".join(r)
-                        isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", row_str)
-                        isbn = isbn_match.group(1) if isbn_match else ""
-
-                        title = r[title_col].strip() if 0 <= title_col < len(r) else ""
-                        author = r[author_col].strip() if 0 <= author_col < len(r) else ""
-                        year = r[year_col].strip() if 0 <= year_col < len(r) else ""
-                        csv_status = r[status_col].strip() if 0 <= status_col < len(r) else ""
-
-                        if csv_status:
-                            statuses.add(csv_status)
+                    if csv_status:
+                        statuses.add(csv_status)
 
                         # If no header matched title/author columns, use first non-ISBN fields
                         if not title and not author and not isbn:
@@ -408,12 +423,9 @@ class CsvImportDialog(QDialog):
     def save_state(self):
         prefs["csv_import_dialog_width"] = self.width()
         prefs["csv_import_dialog_height"] = self.height()
-        prefs["hardcover_dialog_width"] = self.width()
-        prefs["hardcover_dialog_height"] = self.height()
         try:
             state_hex = bytes(self.books_table.horizontalHeader().saveState().toHex()).decode("ascii")
             prefs["csv_import_table_header"] = state_hex
-            prefs["hardcover_books_table_header"] = state_hex
         except Exception:
             pass
 
