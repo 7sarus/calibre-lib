@@ -180,8 +180,9 @@ def test_ui_easter_egg_and_visibility():
     print("[6/6] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
     app = QApplication.instance() or QApplication([])
-    config.prefs["show_download_stats"] = False
     import dialog
+    # With the plugin installed, dialog may bind calibre_plugins' config copy
+    dialog.prefs["show_download_stats"] = False
     dlg = dialog.LibgenDialog(gui=None)
     assert dlg.show_stats is False
     assert dlg.live_activity_container.isHidden() is True, "Live activity container must be hidden by default"
