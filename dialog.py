@@ -534,8 +534,6 @@ class LibgenDialog(QDialog):
 
         self.backend_combo = QComboBox(self)
         self.backend_combo.addItem("Backend: LibGen", "libgen")
-        self.backend_combo.addItem("Backend: Bookracy", "bookracy")
-        self.backend_combo.addItem("Backend: Dual Engine (Failover)", "dual")
         cur_bk = get_active_backend()
         for idx in range(self.backend_combo.count()):
             if self.backend_combo.itemData(idx) == cur_bk:
@@ -943,13 +941,6 @@ class LibgenDialog(QDialog):
         self.retry_failed_btn.clicked.connect(self.retry_failed_downloads)
         q_row1.addWidget(self.retry_failed_btn)
 
-        self.retry_bookracy_btn = QPushButton("Retry with Bookracy", self)
-        self.retry_bookracy_btn.setStyleSheet(COMPACT_BUTTON_STYLE)
-        self.retry_bookracy_btn.setVisible(False)
-        self.retry_bookracy_btn.setToolTip("Reroute failed or pending downloads directly through Bookracy")
-        self.retry_bookracy_btn.clicked.connect(self.retry_failed_with_bookracy)
-        q_row1.addWidget(self.retry_bookracy_btn)
-
         q_row1.addWidget(QLabel("Concurrent Files:"))
         self.concurrency_spinbox = QSpinBox(self)
         self.concurrency_spinbox.setRange(1, 4)
@@ -972,12 +963,6 @@ class LibgenDialog(QDialog):
         self.auto_retry_checkbox = QCheckBox("Auto-retry until all downloaded", self)
         self.auto_retry_checkbox.setChecked(False)
         q_row2.addWidget(self.auto_retry_checkbox)
-
-        self.bookracy_fallback_checkbox = QCheckBox("Bookracy Fallback", self)
-        self.bookracy_fallback_checkbox.setToolTip("Automatically retry failed LibGen downloads with Bookracy")
-        self.bookracy_fallback_checkbox.setChecked(bool(prefs.get("bookracy_auto_retry_failed", True)))
-        self.bookracy_fallback_checkbox.stateChanged.connect(self._toggle_bookracy_fallback)
-        q_row2.addWidget(self.bookracy_fallback_checkbox)
 
         q_row2.addWidget(QLabel("After:"))
         self.download_action_combo = QComboBox(self)
@@ -1328,47 +1313,8 @@ class LibgenDialog(QDialog):
             self.toast.show_toast(f"⚡ Backend: {title}")
 
     def update_backend_ui_visibility(self):
-        try:
-            from calibre_plugins.libgen_store.config import get_active_backend
-        except Exception:
-            from config import get_active_backend
-
-        backend = get_active_backend()
-        is_bookracy = (backend == "bookracy")
-
-        # Hide/show LibGen specific controls in advanced drawer
-        if hasattr(self, "field_label"):
-            self.field_label.setVisible(not is_bookracy)
-        if hasattr(self, "field_combo"):
-            self.field_combo.setVisible(not is_bookracy)
-        if hasattr(self, "category_label"):
-            self.category_label.setVisible(not is_bookracy)
-        if hasattr(self, "category_combo"):
-            self.category_combo.setVisible(not is_bookracy)
-        if hasattr(self, "mirror_label"):
-            self.mirror_label.setVisible(not is_bookracy)
-        if hasattr(self, "mirror_combo"):
-            self.mirror_combo.setVisible(not is_bookracy)
         if hasattr(self, "fetch_mirrors_btn"):
             self.fetch_mirrors_btn.setVisible(False)
-        if hasattr(self, "filter_label"):
-            self.filter_label.setVisible(not is_bookracy)
-        if hasattr(self, "filter_combo"):
-            self.filter_combo.setVisible(not is_bookracy)
-
-        # Hide/show Bookracy Fallback checkbox on Queue tab (only relevant for LibGen/Dual modes)
-        if hasattr(self, "bookracy_fallback_checkbox"):
-            self.bookracy_fallback_checkbox.setVisible(not is_bookracy)
-        if hasattr(self, "retry_bookracy_btn"):
-            self.retry_bookracy_btn.setVisible(False)
-
-        # Hide/show 'Mirrors & Health' tab when in Bookracy mode
-        if hasattr(self, "tabs") and hasattr(self, "tab_mirrors"):
-            m_idx = self.tabs.indexOf(self.tab_mirrors)
-            if is_bookracy and m_idx >= 0:
-                self.tabs.removeTab(m_idx)
-            elif not is_bookracy and m_idx < 0:
-                self.tabs.addTab(self.tab_mirrors, "Mirrors & Health")
 
     def manual_fetch_mirrors(self):
         self.fetch_mirrors_btn.setEnabled(False)
@@ -1644,8 +1590,7 @@ class LibgenDialog(QDialog):
         self.stop_search_btn.setEnabled(True)
         self.stop_search_btn.setText("Stop Search")
 
-        cur_bk = get_active_backend()
-        bk_label = "Bookracy" if cur_bk == "bookracy" else ("Dual Engine" if cur_bk == "dual" else "LibGen")
+        bk_label = "LibGen"
 
         if hasattr(self, "search_progress_bar"):
             self.search_progress_bar.setVisible(True)
@@ -2722,48 +2667,6 @@ class LibgenDialog(QDialog):
 
         self.append_log(f"🔄 Retrying {len(failed_indices)} failed book(s), cycling mirrors by best latency...")
         self.start_bulk_download(target_indices=failed_indices)
-
-    def retry_failed_with_bookracy(self):
-        """Finds all failed or pending books in the queue and restarts download directly via Bookracy."""
-        target_indices = []
-        for idx, item in enumerate(self.queue_manager):
-            status = item.get("status", "").lower()
-            if "fail" in status or status == "failed" or "stop" in status:
-                target_indices.append(idx)
-
-        # If no explicit failures found, check for any uncompleted books
-        if not target_indices:
-            for idx, item in enumerate(self.queue_manager):
-                status = item.get("status", "").lower()
-                if "downloaded" not in status and "added" not in status:
-                    target_indices.append(idx)
-
-        if not target_indices:
-            QMessageBox.information(self, "No Items", "There are no pending or failed items in the queue to retry with Bookracy.")
-            return
-
-        for idx in target_indices:
-            item = self.queue_manager[idx]
-            item["force_bookracy"] = True
-            item["status"] = "Queued (Bookracy)"
-            item["progress"] = 0
-            self.queue_table.setItem(idx, 4, QTableWidgetItem("Queued (Bookracy)"))
-            self.queue_table.setItem(idx, 5, QTableWidgetItem("-"))
-            self._set_queue_item_progress(idx, 0, "Queued (Bookracy)")
-
-        self.session_target_indices = list(target_indices)
-        self.session_total = len(target_indices)
-        self.session_completed = 0
-        self.status_label.setText(f"0/{self.session_total} downloaded (Bookracy Retry)")
-
-        self.append_log(f"⚡ Retrying {len(target_indices)} item(s) directly via Bookracy fallback...")
-        self.start_bulk_download(target_indices=target_indices)
-
-    def _toggle_bookracy_fallback(self):
-        if hasattr(self, "bookracy_fallback_checkbox"):
-            prefs["bookracy_auto_retry_failed"] = self.bookracy_fallback_checkbox.isChecked()
-            state_str = "enabled" if self.bookracy_fallback_checkbox.isChecked() else "disabled"
-            self.append_log(f"⚡ Bookracy failover retry is now {state_str}.")
 
     # --- Bulk Download Handlers ---
     def start_bulk_download(self, target_indices=None):

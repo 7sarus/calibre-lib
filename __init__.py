@@ -11,8 +11,7 @@ from calibre.customize import InterfaceActionBase
 class LibgenDownloaderPlugin(InterfaceActionBase):
     name = "LibGen Downloader"
     description = (
-        "Dedicated UI to search, queue, and bulk-download books directly from Library Genesis "
-        "and Bookracy API backends into Calibre."
+        "Dedicated UI to search, queue, and bulk-download books directly from Library Genesis into Calibre."
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "7sarus"

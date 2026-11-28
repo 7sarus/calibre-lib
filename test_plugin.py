@@ -167,10 +167,9 @@ def test_deduplication_and_diagnostics():
     session_cdns = config.get_session_cdns()
     assert len(session_cdns) == 1
     assert session_cdns[0][0] == "download.library.lol"
-    assert not any("bookracy" in h for h, _ in session_cdns)
-    config.record_cdn_speed("api.bookracy.com", 2500.0)
+    config.record_cdn_speed("libgen.li", 2500.0)
     session_cdns2 = config.get_session_cdns()
-    assert session_cdns2[0][0] == "api.bookracy.com"
+    assert session_cdns2[0][0] == "libgen.li"
     config.reset_session_cdns()
     assert config.get_session_cdns() == []
     print("  ✓ Session CDN isolation verified (uncontacted CDNs excluded).")
@@ -203,7 +202,6 @@ def test_ui_easter_egg_and_visibility():
     # Verify redundant buttons are hidden
     assert dlg.fetch_mirrors_btn.isHidden() is True, "fetch_mirrors_btn should be hidden"
     assert dlg.clear_queue_btn.isHidden() is True, "clear_queue_btn should be hidden"
-    assert dlg.retry_bookracy_btn.isHidden() is True, "retry_bookracy_btn should be hidden"
     assert dlg.pause_download_btn.isHidden() is True, "pause_download_btn should be hidden"
     assert dlg.sort_speed_btn.isHidden() is True, "sort_speed_btn should be hidden"
     print("  ✓ Redundant GUI buttons verified hidden.")
