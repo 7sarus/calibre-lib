@@ -19,6 +19,7 @@
 - CSV import hardened for UTF-16 files, hyphenated ISBNs, and unusual delimiters; CSV import no longer overwrites Hardcover preferences.
 - Mirror extensions are sanitized, concurrent searches are guarded, and mirror pings run asynchronously.
 - Removed the dead `hardcover.py` module and its unused preferences.
+- Removed the Bookracy backend, dual-engine failover, and "Retry with Bookracy" action — the service no longer resolves. LibGen search and downloads are unaffected.
 
 ## v1.90b "Ducky"
 

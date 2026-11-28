@@ -517,14 +517,6 @@ class BulkDownloadWorker(QThread):
                             self.link_trying.emit(idx, url, stage)
 
                         try:
-                            cur_backend = get_active_backend()
-                            bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
-                            allow_br = (
-                                bookracy_enabled
-                                and cur_backend == "dual"
-                                and prefs.get("bookracy_auto_retry_failed", True)
-                            )
-                            force_br = bool(item.get("force_bookracy", False)) and bookracy_enabled
                             dest_path, cover_url = scraper.resolve_and_download(
                                 book.detail_url,
                                 dest_file,
@@ -536,8 +528,6 @@ class BulkDownloadWorker(QThread):
                                 link_callback=on_link,
                                 abort_check=lambda: self._is_aborted,
                                 fast_mode=self.fast_mode,
-                                allow_bookracy=allow_br,
-                                force_bookracy=force_br,
                             )
                             self.item_status.emit(idx, f"✓ Downloaded (Pending Review)|{dest_path}")
                             with dl_lock:

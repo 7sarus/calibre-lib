@@ -123,6 +123,7 @@ Join our community on Telegram: [**t.me/devvdump**](https://t.me/devvdump) for d
   - Popups and message boxes raise themselves to the front instead of hiding behind an app-modal window.
   - Hardened downloads: temp-file writes with size verification, atomic destination reservation, and restored TLS checks.
   - Safer workers and CSV import: crashed workers always finish cleanly, and UTF-16/hyphenated-ISBN files import without errors.
+  - Removed the dead Bookracy backend and dual-engine failover; LibGen stays the only provider.
 - **[v1.90b "Ducky" (Beta Release)](https://github.com/7sarus/calibre-lib/releases/tag/v1.90b)**:
   - Fixed silent download and search failures by retiring broken legacy mirrors.
   - Added modular session-isolated CDN tracking and diagnostic clipboard reporting.
