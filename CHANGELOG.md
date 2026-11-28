@@ -1,5 +1,25 @@
 # Changelog
 
+## v2.0 "Negasonic Teenage Warhead ☢️"
+
+[Full release notes](docs/releases/v2.0.md)
+
+### New features
+
+- **One Downloads view:** the separate Queued segment is gone. Books waiting to start now appear in the Downloading view, counted together with active downloads.
+- **Popups open in front:** dialogs and message boxes now raise themselves and request focus, fixing most cases of an app-modal window appearing behind the main dialog.
+
+### Improvements & fixes
+
+- Downloads are written to a temp file and size-verified before being moved into place; destination collisions are reserved atomically.
+- Restored TLS certificate verification on download requests.
+- Import results now count only books that actually landed in the library.
+- A crashed worker always emits `all_done`, so the queue can no longer stall.
+- "Download Selected" respects the selection, hidden rows are skipped, and auto-retry is capped at two passes.
+- CSV import hardened for UTF-16 files, hyphenated ISBNs, and unusual delimiters; CSV import no longer overwrites Hardcover preferences.
+- Mirror extensions are sanitized, concurrent searches are guarded, and mirror pings run asynchronously.
+- Removed the dead `hardcover.py` module and its unused preferences.
+
 ## v1.90b "Ducky"
 
 [Full release notes](docs/releases/v1.90b.md)
