@@ -1,23 +1,22 @@
 # Changelog
 
-## [v1.90b "Ducky"] - 2026-11-22
+## v1.90b "Ducky"
 
-### What's New
-- Added a one-click "Copy Diagnostics" button to the Mirrors and Queue tabs to easily copy system details, Calibre version, and mirror logs for bug reports.
-- Hidden the live activity log by default for a clean, distraction-free queue; triple-clicking the version badge (or right-clicking it) reveals the activity log and animations.
-- Hidden redundant buttons across the dialog (duplicate Bookracy retry, fake download pause, and redundant sort buttons) to simplify the interface.
+[Full release notes](docs/releases/v1.90b.md)
 
-### Fixes
-- Fixed download summaries showing historical CDN speeds from earlier sessions instead of the mirrors actually used in that download.
-- Removed the dead `libgen.me` mirror from default configurations so automatic mirror selection never routes searches to an empty page (fixes #5).
-- Fixed a dual-engine crash where duplicate arguments were passed during failover downloads.
-- Fixed a race condition in search queue workers that caused progress counters to jump or skip numbers under concurrency.
-- Prevented latency pings from flipping the working primary mirror mid-session.
+### New features
 
-### Under the Hood
-- Calibre starts up ~100 ms faster by dropping an unnecessary git process check on plugin import.
-- Added an offline test suite with 6 tests covering table parsing, deduplication, and UI behavior.
-- Deduplicated mirror lists across the scraper and config modules.
+- **Copy Diagnostics:** One-click button in the Mirrors and Queue tabs copies your OS, Calibre version, mirror latencies, and session log for bug reports.
+- **Cleaner queue view:** The live activity log is hidden by default; triple-click (or right-click) the version badge to reveal it and the animations.
+
+### Improvements & fixes
+
+- Download summaries now report only the CDNs used in that download, not speed data from earlier sessions.
+- Removed the dead `libgen.me` mirror so automatic mirror selection never routes searches to an empty page.
+- Fixed a dual-engine crash caused by duplicate arguments during failover downloads.
+- Fixed a search-queue race that made progress counters jump or skip numbers.
+- Latency pings no longer switch the working primary mirror mid-session.
+- Simplified the dialog by removing the duplicate Bookracy retry, the fake download pause, and redundant sort buttons.
 
 ## [v1.80b-rc1 "Mithrandir"] - 2026-10-28
 

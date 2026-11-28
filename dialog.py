@@ -52,6 +52,7 @@ from qt.core import (
     QStandardItem,
     QStandardItemModel,
     QCompleter,
+    QEvent,
     QFormLayout,
     QByteArray,
     QRadioButton,
@@ -476,6 +477,10 @@ class LibgenDialog(QDialog):
         self.populate_mirrors_table()
         self.load_queue()
 
+        # Popups (message boxes, sub-dialogs) can open behind their parent while
+        # app-modal, leaving the UI looking frozen. Force them to the front.
+        QApplication.instance().installEventFilter(self)
+
     def _setup_ui(self):
         base_layout = QHBoxLayout(self)
         
@@ -827,16 +832,16 @@ class LibgenDialog(QDialog):
         self.tab_queue.setObjectName("tab_queue")
         queue_layout = QVBoxLayout(self.tab_queue)
 
-        # Queue Segmentation: Queued, Downloading, Downloaded, Failed
+        # Queue Segmentation: Downloading, Downloaded, Failed
         filter_bar = QHBoxLayout()
         filter_bar.addWidget(QLabel("View:"))
-        self.queue_filter_mode = "Queued"
+        self.queue_filter_mode = "Downloading"
         self.queue_filter_btns = {}
 
-        for mode in ("Queued", "Downloading", "Downloaded", "Failed"):
+        for mode in ("Downloading", "Downloaded", "Failed"):
             btn = QPushButton(f"{mode} (0)", self)
             btn.setCheckable(True)
-            if mode == "Queued":
+            if mode == "Downloading":
                 btn.setChecked(True)
                 btn.setStyleSheet(FILTER_BUTTON_ACTIVE_STYLE)
             else:
@@ -2341,13 +2346,13 @@ class LibgenDialog(QDialog):
             elif is_failed:
                 failed_cnt += 1
 
-            if getattr(self, "queue_filter_mode", "Queued") == "Queued":
-                hide = not is_queued
-            elif self.queue_filter_mode == "Downloading":
-                hide = not is_dl
-            elif self.queue_filter_mode == "Downloaded":
+            mode = getattr(self, "queue_filter_mode", "Downloading")
+            if mode == "Downloading":
+                # Queued items are shown here too — there is no separate Queued view
+                hide = not (is_dl or is_queued)
+            elif mode == "Downloaded":
                 hide = not is_downloaded
-            elif self.queue_filter_mode == "Failed":
+            elif mode == "Failed":
                 hide = not is_failed
             else:
                 hide = False
@@ -2356,10 +2361,8 @@ class LibgenDialog(QDialog):
                 self.queue_table.setRowHidden(row, hide)
 
         if hasattr(self, "queue_filter_btns"):
-            if "Queued" in self.queue_filter_btns:
-                self.queue_filter_btns["Queued"].setText(f"Queued ({queued_cnt})")
             if "Downloading" in self.queue_filter_btns:
-                self.queue_filter_btns["Downloading"].setText(f"Downloading ({dl_cnt})")
+                self.queue_filter_btns["Downloading"].setText(f"Downloading ({dl_cnt + queued_cnt})")
             if "Downloaded" in self.queue_filter_btns:
                 self.queue_filter_btns["Downloaded"].setText(f"Downloaded ({downloaded_cnt})")
             if "Failed" in self.queue_filter_btns:
@@ -3294,7 +3297,51 @@ class LibgenDialog(QDialog):
         super().resizeEvent(event)
         self.save_all_field_preferences()
 
+    def eventFilter(self, obj, ev):
+        try:
+            if ev.type() == QEvent.Show and isinstance(obj, QDialog):
+                try:
+                    with open("/tmp/libgen_popups.log", "a") as _f:
+                        _f.write(
+                            f"SHOW {type(obj).__name__} title={obj.windowTitle()!r} "
+                            f"modal={obj.isModal()} visible={obj.isVisible()} "
+                            f"geom={obj.geometry().getRect()}\n"
+                        )
+                except Exception:
+                    pass
+                # Deferred: raising inside the Show event can be undone by the WM
+                QTimer.singleShot(0, lambda: self._raise_popup(obj))
+        except Exception as e:
+            try:
+                with open("/tmp/libgen_popups.log", "a") as _f:
+                    _f.write(f"FILTER ERROR {e!r}\n")
+            except Exception:
+                pass
+        return super().eventFilter(obj, ev)
+
+    @staticmethod
+    def _raise_popup(obj):
+        try:
+            obj.raise_()
+            obj.activateWindow()
+            try:
+                with open("/tmp/libgen_popups.log", "a") as _f:
+                    _f.write(
+                        f"  RAISED {type(obj).__name__} visible={obj.isVisible()} "
+                        f"active={QApplication.activeWindow()!r}\n"
+                    )
+            except Exception:
+                pass
+        except RuntimeError:
+            pass  # popup already deleted
+
+    def done(self, result):
+        # Esc/close exits via done(), not closeEvent()
+        QApplication.instance().removeEventFilter(self)
+        super().done(result)
+
     def closeEvent(self, event):
+        QApplication.instance().removeEventFilter(self)
         # Stop all timers
         for timer_name in ['save_timer', 'queue_save_timer', 'neko_timer', 'cover_anim_timer', 'version_click_timer']:
             t = getattr(self, timer_name, None)
