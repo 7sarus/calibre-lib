@@ -1,5 +1,48 @@
 # Changelog
 
+## v1.90b "Ducky"
+
+[Full release notes](docs/releases/v1.90b.md)
+
+### New features
+
+- **Copy Diagnostics:** One-click button in the Mirrors and Queue tabs copies your OS, Calibre version, mirror latencies, and session log for bug reports.
+- **Cleaner queue view:** The live activity log is hidden by default; triple-click (or right-click) the version badge to reveal it and the animations.
+
+### Improvements & fixes
+
+- Download summaries now report only the CDNs used in that download, not speed data from earlier sessions.
+- Removed the dead `libgen.me` mirror so automatic mirror selection never routes searches to an empty page.
+- Fixed a dual-engine crash caused by duplicate arguments during failover downloads.
+- Fixed a search-queue race that made progress counters jump or skip numbers.
+- Latency pings no longer switch the working primary mirror mid-session.
+- Simplified the dialog by removing the duplicate Bookracy retry, the fake download pause, and redundant sort buttons.
+
+## [v1.80b-rc1 "Mithrandir"] - 2026-10-28
+
+### Community
+- 💬 **Telegram Group:** [Join @devvdump on Telegram](https://t.me/devvdump)
+
+### Highlights & Modular Architecture
+- **Modularized Subdialog Architecture**: Extracted `CsvImportDialog` into `csv_importer.py` and `ReviewImportDialog` into `review_dialog.py`, purging over 580 lines of inline clutter, dead progress delegates, and obsolete imports from `dialog.py`.
+- **Decoupled Backend Providers**: Fully isolated `BookracyProvider` with native JSON parsing and direct MD5/title fallback methods; `DualEngineProvider` cleanly coordinates failover without duplicate fallback inquiries.
+- **Queue Batch Operations**: Added batch `extend` and `remove_indices` to `QueueManager`, reducing bulk queue staging from $O(N \cdot M)$ table redraws to $O(N+M)$ with a single clean refresh.
+- **Resumable Search Queue Pause**: Pausing a search queue run now retains and evicts completed records, allowing pause and resume without re-querying finished titles.
+- **Strict Backend Mirror Isolation**: Restored strict mirror pool isolation (`bookracy` mode returns only the Bookracy API; `libgen` excludes Bookracy; `dual` combines both) and re-added the Active API Backend dropdown to Preferences.
+- **Packaging Integrity**: Added `csv_importer.py` and `review_dialog.py` to plugin build sources and added guarded dual-mode imports in `ui.py`.
+
+## [v1.70b] (Beta API Backend Edition)
+
+### Fixes
+- **Startup Crash Fix:** Load-time `ImportError` (missing backend API after a merge) resolved — plugin now loads and registers the toolbar button in Calibre.
+
+### Highlights
+- **Bookracy Search Provider:** Added support for https://bookracy.com as an optional source queried concurrently with LibGen mirrors.
+- **Dual-Stage Failover Retry:** When all LibGen mirrors fail to download a book, automatically queries Bookracy with exact MD5 match first, then falls back to Title + Author query with format matching.
+- **"Retry with Bookracy" Queue Action:** Instant one-click button in the Queue tab to retry failed or pending downloads directly through Bookracy.
+- **Live "Bookracy Fallback" Toggle:** Checkbox directly in the Queue toolbar to toggle automatic Bookracy failover on the fly.
+- **Isolated Settings Section:** Standalone "Bookracy Provider & Fallback" group box in Preferences to keep Bookracy configuration strictly separated from LibGen mirrors.
+
 ## [v1.50] - 2026-09-15
 
 ### Highlights

@@ -12,11 +12,11 @@ class LibgenDownloaderPlugin(InterfaceActionBase):
     name = "LibGen Downloader"
     description = (
         "Dedicated UI to search, queue, and bulk-download books directly from Library Genesis "
-        "mirrors with language and format locking into Calibre."
+        "and Bookracy API backends into Calibre [Beta Edition]."
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "7sarus"
-    version = (1, 5, 0)
+    version = (1, 9, 0)
     minimum_calibre_version = (5, 0, 0)
 
     actual_plugin = "calibre_plugins.libgen_store.ui:LibgenAction"

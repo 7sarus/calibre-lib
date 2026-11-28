@@ -28,27 +28,14 @@ from qt.core import (
 )
 
 # Plugin Version definitions
-PLUGIN_VERSION = (1, 5, 0)
-_BASE_VERSION_STR = "v1.50"
-_BUILD_COMMIT = ""
+PLUGIN_VERSION = (1, 9, 0)
+_BASE_VERSION_STR = "v1.90b"
+_BUILD_COMMIT = "172"
 
 
 
 
 def _resolve_version_str():
-    try:
-        import subprocess
-
-        cmd = ["git", "rev-list", "--count", "HEAD"]
-        cnt = (
-            subprocess.check_output(cmd, cwd=os.path.dirname(__file__), stderr=subprocess.DEVNULL)
-            .decode()
-            .strip()
-        )
-        if cnt:
-            return f"{_BASE_VERSION_STR}-{cnt}"
-    except Exception:
-        pass
     if _BUILD_COMMIT:
         return f"{_BASE_VERSION_STR}-{_BUILD_COMMIT}"
     return _BASE_VERSION_STR
@@ -61,16 +48,14 @@ prefs = JSONConfig("plugins/libgen_store")
 
 PERMANENT_MIRRORS = (
     "https://libgen.li",
-    "https://libgen.me",
 )
 DEFAULT_FALLBACK_MIRRORS = (
-    "https://libgen.me",
     "https://libgen.vg",
+    "https://libgen.la",
     "https://libgen.gl",
     "https://libgen.bz",
-    "https://libgen.la",
 )
-_VALID_MIRROR_RE = re.compile(r"^https?://(?:www\.)?libgen\.[a-z]{2,}(?::\d+)?/?$", re.IGNORECASE)
+_VALID_MIRROR_RE = re.compile(r"^https?://(?:(?:www\.)?libgen\.[a-z]{2,}|api\.bookracy\.com)(?::\d+)?/?$", re.IGNORECASE)
 
 
 def normalize_mirror_url(url):
@@ -107,6 +92,23 @@ prefs.defaults["unique_results"] = True
 prefs.defaults["fast_mode"] = False
 prefs.defaults["concurrent_downloads"] = 1
 prefs.defaults["download_action"] = "Import to Calibre"
+prefs.defaults["active_backend"] = "libgen"
+prefs.defaults["bookracy_enabled"] = True
+prefs.defaults["bookracy_auto_retry_failed"] = True
+
+BACKENDS = {
+    "libgen": "LibGen (Classic)",
+    "bookracy": "Bookracy (api.bookracy.com)",
+    "dual": "Dual Engine (LibGen + Bookracy Failover)",
+}
+
+def get_active_backend():
+    b = prefs.get("active_backend", "libgen")
+    return b if b in BACKENDS else "libgen"
+
+def set_active_backend(backend_name):
+    if backend_name in BACKENDS:
+        prefs["active_backend"] = backend_name
 
 prefs.defaults["download_directory"] = os.path.join(os.path.expanduser("~"), "Downloads", "callib")
 prefs.defaults["save_search_history"] = False
@@ -114,15 +116,6 @@ prefs.defaults["max_search_history"] = 50
 prefs.defaults["max_download_history"] = 50
 prefs.defaults["history_retention_days"] = 30
 prefs.defaults["pending_searches"] = []
-prefs.defaults["hardcover_token"] = ""
-prefs.defaults["hardcover_match_mode"] = "ISBN Only"
-prefs.defaults["hardcover_max_queue_limit"] = 10
-prefs.defaults["hardcover_skip_in_library"] = True
-prefs.defaults["hardcover_shelves_cache"] = {}
-prefs.defaults["hardcover_books_cache"] = {}
-prefs.defaults["hardcover_dialog_width"] = 640
-prefs.defaults["hardcover_dialog_height"] = 460
-prefs.defaults["hardcover_books_table_header"] = ""
 prefs.defaults["review_dialog_width"] = 720
 prefs.defaults["review_dialog_height"] = 420
 prefs.defaults["review_table_header"] = ""
@@ -153,6 +146,13 @@ CATEGORIES = {
 
 def get_mirrors():
     """Returns an ordered list of unique mirrors, defaulting to lowest latency first."""
+    backend = get_active_backend()
+    bookracy_enabled = bool(prefs.get("bookracy_enabled", True))
+    if backend == "bookracy":
+        if bookracy_enabled:
+            return ["https://api.bookracy.com"]
+        backend = "libgen"
+
     primary = normalize_mirror_url(prefs.get("primary_mirror", "https://libgen.li")) or "https://libgen.li"
     fallback_str = prefs.get("fallback_mirrors", "")
     fallbacks = [normalize_mirror_url(m) for m in fallback_str.split(",")]
@@ -167,8 +167,11 @@ def get_mirrors():
 
     pool = []
     for m in [primary] + list(PERMANENT_MIRRORS) + cleaned_fallbacks + cleaned_custom:
-        if m and m not in pool:
+        if m and m != "https://api.bookracy.com" and m not in pool:
             pool.append(m)
+
+    if backend == "dual" and bookracy_enabled and "https://api.bookracy.com" not in pool:
+        pool.append("https://api.bookracy.com")
 
     latencies = prefs.get("mirror_latencies", {})
     if not isinstance(latencies, dict):
@@ -204,12 +207,6 @@ def record_mirror_latency(mirror_url, latency_ms):
         else:
             lats.pop(clean, None)
         prefs["mirror_latencies"] = lats
-        # Best latency becomes primary if valid
-        valid_tested = {k: v for k, v in lats.items() if isinstance(v, (int, float)) and v > 0}
-        if valid_tested:
-            best_mirror = min(valid_tested, key=valid_tested.get)
-            if best_mirror in get_mirrors():
-                prefs["primary_mirror"] = best_mirror
 
 def record_successful_mirror(mirror_url):
     """Persists mirror success and promotes the most successful mirror to primary."""
@@ -313,12 +310,22 @@ def set_mirror_order(sorted_mirrors):
     prefs["fallback_mirrors"] = ", ".join(remaining)
 
 
+_SESSION_CDN_SPEEDS = {}
+
+
+def reset_session_cdns():
+    """Clears CDN speeds recorded during the current download session."""
+    with _prefs_lock:
+        _SESSION_CDN_SPEEDS.clear()
+
+
 def record_cdn_speed(host, speed_kb):
     """Records CDN bandwidth and saves the top fastest CDNs to preferences."""
     with _prefs_lock:
         if not host or speed_kb <= 0:
             return
         host = host.lower().strip()
+        _SESSION_CDN_SPEEDS[host] = max(_SESSION_CDN_SPEEDS.get(host, 0.0), round(float(speed_kb), 1))
         cdns = prefs.get("fastest_cdns", {})
         if not isinstance(cdns, dict):
             cdns = {}
@@ -328,6 +335,12 @@ def record_cdn_speed(host, speed_kb):
         # Keep top 10 fastest
         sorted_cdns = dict(sorted(cdns.items(), key=lambda item: item[1], reverse=True)[:10])
         prefs["fastest_cdns"] = sorted_cdns
+
+
+def get_session_cdns():
+    """Returns a list of (host, speed_kb) tuples recorded during the active session, sorted by bandwidth descending."""
+    with _prefs_lock:
+        return sorted(_SESSION_CDN_SPEEDS.items(), key=lambda item: item[1], reverse=True)
 
 
 def get_fastest_cdns():
@@ -654,6 +667,21 @@ class ConfigWidget(QWidget):
         super().__init__()
         self.layout = QVBoxLayout(self)
 
+        # Backend Engine Selection Group
+        backend_group = QGroupBox("Backend Engine Selection")
+        backend_layout = QFormLayout(backend_group)
+
+        self.backend_combo = QComboBox(self)
+        for code, name in BACKENDS.items():
+            self.backend_combo.addItem(name, code)
+        cur_bk = get_active_backend()
+        for i in range(self.backend_combo.count()):
+            if self.backend_combo.itemData(i) == cur_bk:
+                self.backend_combo.setCurrentIndex(i)
+                break
+        backend_layout.addRow("Active API Backend:", self.backend_combo)
+        self.layout.addWidget(backend_group)
+
         # Mirror Settings Group
         mirror_group = QGroupBox("Mirror Settings")
         mirror_layout = QFormLayout(mirror_group)
@@ -757,7 +785,22 @@ class ConfigWidget(QWidget):
         self.clear_history_btn.clicked.connect(self._confirm_clear_history)
         history_layout.addRow("", self.clear_history_btn)
 
+        # Bookracy Settings Group
+        bookracy_group = QGroupBox("Bookracy Provider & Fallback")
+        bookracy_layout = QFormLayout(bookracy_group)
+
+        self.bookracy_enabled_cb = QCheckBox("Enable Bookracy search and mirror pool", self)
+        self.bookracy_enabled_cb.setChecked(bool(prefs.get("bookracy_enabled", True)))
+        self.bookracy_enabled_cb.setToolTip("Enables searching https://bookracy.com alongside LibGen mirrors.")
+        bookracy_layout.addRow("Provider:", self.bookracy_enabled_cb)
+
+        self.bookracy_auto_retry_cb = QCheckBox("Automatically retry failed LibGen downloads via Bookracy", self)
+        self.bookracy_auto_retry_cb.setChecked(bool(prefs.get("bookracy_auto_retry_failed", True)))
+        self.bookracy_auto_retry_cb.setToolTip("When all LibGen mirrors fail to download a book, automatically queries Bookracy by MD5 and Title as a fallback source.")
+        bookracy_layout.addRow("Failover Retry:", self.bookracy_auto_retry_cb)
+
         self.layout.addWidget(filter_group)
+        self.layout.addWidget(bookracy_group)
         self.layout.addWidget(history_group)
 
         # Informational note
@@ -794,3 +837,8 @@ class ConfigWidget(QWidget):
         prefs["max_search_history"] = self.max_search_history_spin.value()
         prefs["max_download_history"] = self.max_download_history_spin.value()
         prefs["history_retention_days"] = self.retention_days_spin.value()
+        prefs["bookracy_enabled"] = self.bookracy_enabled_cb.isChecked()
+        prefs["bookracy_auto_retry_failed"] = self.bookracy_auto_retry_cb.isChecked()
+        chosen_bk = self.backend_combo.itemData(self.backend_combo.currentIndex())
+        if chosen_bk:
+            set_active_backend(chosen_bk)
