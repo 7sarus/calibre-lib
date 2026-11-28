@@ -119,7 +119,7 @@ Join our community on Telegram: [**t.me/devvdump**](https://t.me/devvdump) for d
 ## Releases & Version History
 
 - **[v2.0 "Negasonic Teenage Warhead"](https://github.com/7sarus/calibre-lib/releases/tag/v2.0)**:
-  - Simplified queue views: waiting books now appear in the Downloading view, and popups raise themselves to the front.
+  - Simplified queue views: waiting books appear in the Downloading view; popups raise to the front and completion prompts render inside the window.
   - Hardened downloads: temp-file writes with size verification, atomic destination reservation, and restored TLS checks.
   - More reliable queue and workers: clean `all_done` on crashes, selection-aware "Download Selected", and a two-pass retry cap.
   - Hardened CSV import (UTF-16, hyphenated ISBNs) and mirror/search handling; removed the dead `hardcover.py` module.

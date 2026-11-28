@@ -25,6 +25,8 @@ from qt.core import (
     Qt,
     QApplication,
     QDialog,
+    QFrame,
+    QEventLoop,
     QVBoxLayout,
     QHBoxLayout,
     QLabel,
@@ -342,6 +344,71 @@ try:
     from calibre_plugins.libgen_store.workers import SearchWorker, SearchQueueWorker, MirrorHealthWorker, CoverFetchWorker, LiveMirrorWorker, BulkDownloadWorker
 except ImportError:
     from workers import SearchWorker, SearchQueueWorker, MirrorHealthWorker, CoverFetchWorker, LiveMirrorWorker, BulkDownloadWorker
+
+
+class InWindowMessageBox(QFrame):
+    """Modal prompt drawn inside its parent, so the WM cannot put it behind the dialog."""
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setObjectName("in_window_modal")
+        self.setStyleSheet(
+            "QFrame#in_window_modal { background: rgba(12, 12, 12, 220); }"
+            "QFrame#in_window_modal_box { background: palette(window); border: 1px solid palette(mid);"
+            " border-radius: 8px; }"
+            "QLabel#modal_title { font-weight: 700; font-size: 13px; }"
+        )
+        layout = QVBoxLayout(self)
+        layout.addStretch(1)
+        box = QFrame(self)
+        box.setObjectName("in_window_modal_box")
+        box.setMaximumWidth(620)
+        box_layout = QVBoxLayout(box)
+        self.title_label = QLabel(box)
+        self.title_label.setObjectName("modal_title")
+        self.text_label = QLabel(box)
+        self.text_label.setWordWrap(True)
+        self.button_row = QHBoxLayout()
+        box_layout.addWidget(self.title_label)
+        box_layout.addWidget(self.text_label)
+        box_layout.addLayout(self.button_row)
+        layout.addWidget(box, alignment=Qt.AlignmentFlag.AlignHCenter)
+        layout.addStretch(1)
+        self.hide()
+
+    @classmethod
+    def _ask(cls, parent, title, text, buttons):
+        parent.completion_overlay = overlay = cls(parent)
+        overlay.title_label.setText(title)
+        overlay.text_label.setText(text)
+        result = [None]
+        loop = QEventLoop(parent)
+        for label, value in buttons:
+            btn = QPushButton(label, overlay)
+            btn.clicked.connect(lambda _checked=False, v=value: (result.__setitem__(0, v), loop.quit()))
+            overlay.button_row.addWidget(btn)
+        overlay.setGeometry(parent.rect())
+        overlay.raise_()
+        overlay.show()
+        loop.exec()
+        overlay.hide()
+        overlay.deleteLater()
+        return result[0]
+
+    @classmethod
+    def information(cls, parent, title, text, *args, **kwargs):
+        return cls._ask(parent, title, text, [("OK", QMessageBox.StandardButton.Ok)])
+
+    @classmethod
+    def warning(cls, parent, title, text, *args, **kwargs):
+        return cls._ask(parent, title, text, [("OK", QMessageBox.StandardButton.Ok)])
+
+    @classmethod
+    def question(cls, parent, title, text, *args, **kwargs):
+        return cls._ask(parent, title, text, [
+            ("Yes", QMessageBox.StandardButton.Yes),
+            ("No", QMessageBox.StandardButton.No),
+        ])
 
 
 class HistorySettingsDialog(QDialog):
@@ -3056,17 +3123,17 @@ class LibgenDialog(QDialog):
             if is_aborted:
                 self.status_label.setText(f"Aborted ({time_str}): 0 downloaded.")
                 if self.show_stats:
-                    QMessageBox.information(self, "Download Aborted", f"Downloads were stopped by user.\n\n{summary_dialog_msg}")
+                    InWindowMessageBox.information(self, "Download Aborted", f"Downloads were stopped by user.\n\n{summary_dialog_msg}")
             else:
                 self.status_label.setText(f"Failed ({time_str}): {fail_count} failed.")
                 if self.show_stats:
-                    QMessageBox.warning(self, "Download Failed", f"All downloads failed.\n\n{summary_dialog_msg}")
+                    InWindowMessageBox.warning(self, "Download Failed", f"All downloads failed.\n\n{summary_dialog_msg}")
             self._prompt_preserve_failed_items(fail_count)
             return
 
         self.status_label.setText(f"Completed: {len(downloaded_items)} downloaded ({size_str} @ {speed_str}) in {time_str}")
         if self.show_stats:
-            QMessageBox.information(self, "Bulk Download Summary", summary_dialog_msg)
+            InWindowMessageBox.information(self, "Bulk Download Summary", summary_dialog_msg)
 
         action = prefs.get("download_action", "Import to Calibre")
         if action == "Save to Folder":
@@ -3076,7 +3143,7 @@ class LibgenDialog(QDialog):
                 self.queue_manager[idx]["status"] = "Downloaded"
                 self.queue_table.setItem(idx, 4, QTableWidgetItem("Downloaded"))
             self.status_label.setText(f"Saved {len(downloaded_items)} book(s) to {download_dir}.")
-            QMessageBox.information(
+            InWindowMessageBox.information(
                 self,
                 "Download Complete",
                 f"Saved {len(downloaded_items)} book(s) to:\n{download_dir}"
@@ -3085,10 +3152,21 @@ class LibgenDialog(QDialog):
                 self._prompt_preserve_failed_items(fail_count)
             return
 
-        # Present Review modal dialog to user
-        review_dlg = ReviewImportDialog(downloaded_items, is_aborted=is_aborted, stats_summary=stats_summary, parent=self)
-        if review_dlg.exec() == QDialog.DialogCode.Accepted and review_dlg.approved_items:
-            approved = review_dlg.approved_items
+        # Gate the native review dialog behind a click: Wayland denies activation
+        # to popups opened directly from a background worker signal.
+        review_now = InWindowMessageBox._ask(
+            self,
+            "Downloads Ready",
+            f"{len(downloaded_items)} book(s) downloaded. Review them before importing into Calibre?",
+            [("Review & Import", True), ("Skip", False)],
+        )
+        approved_items = []
+        if review_now:
+            review_dlg = ReviewImportDialog(downloaded_items, is_aborted=is_aborted, stats_summary=stats_summary, parent=self)
+            if review_dlg.exec() == QDialog.DialogCode.Accepted:
+                approved_items = review_dlg.approved_items
+        if approved_items:
+            approved = approved_items
             file_paths = [it["file_path"] for it in approved]
             imported_paths, import_err = self.import_books_to_library(file_paths)
             imported_set = {
@@ -3110,7 +3188,7 @@ class LibgenDialog(QDialog):
 
             if import_err:
                 self.status_label.setText("Import failed. Downloaded books held in queue.")
-                QMessageBox.warning(
+                InWindowMessageBox.warning(
                     self,
                     "Import Failed",
                     f"Could not import the selected books:\n{import_err}\n\n"
@@ -3118,7 +3196,7 @@ class LibgenDialog(QDialog):
                 )
             else:
                 self.status_label.setText(f"Successfully added {len(approved_indices)} book(s) to Calibre library.")
-                QMessageBox.information(
+                InWindowMessageBox.information(
                     self,
                     "Import Complete",
                     f"Successfully added {len(approved_indices)} book(s) into your Calibre library."
@@ -3136,7 +3214,7 @@ class LibgenDialog(QDialog):
     def _prompt_preserve_failed_items(self, fail_count):
         if fail_count <= 0:
             return
-        reply = QMessageBox.question(
+        reply = InWindowMessageBox.question(
             self,
             "Preserve Failed Downloads?",
             f"{fail_count} download(s) could not complete or were stopped.\n\n"
@@ -3198,28 +3276,15 @@ class LibgenDialog(QDialog):
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
+        overlay = getattr(self, "completion_overlay", None)
+        if overlay is not None and overlay.isVisible():
+            overlay.setGeometry(self.rect())
         self.save_all_field_preferences()
 
     def eventFilter(self, obj, ev):
-        try:
-            if ev.type() == QEvent.Show and isinstance(obj, QDialog):
-                try:
-                    with open("/tmp/libgen_popups.log", "a") as _f:
-                        _f.write(
-                            f"SHOW {type(obj).__name__} title={obj.windowTitle()!r} "
-                            f"modal={obj.isModal()} visible={obj.isVisible()} "
-                            f"geom={obj.geometry().getRect()}\n"
-                        )
-                except Exception:
-                    pass
-                # Deferred: raising inside the Show event can be undone by the WM
-                QTimer.singleShot(0, lambda: self._raise_popup(obj))
-        except Exception as e:
-            try:
-                with open("/tmp/libgen_popups.log", "a") as _f:
-                    _f.write(f"FILTER ERROR {e!r}\n")
-            except Exception:
-                pass
+        if ev.type() == QEvent.Type.Show and isinstance(obj, QDialog):
+            # Deferred: raising inside the Show event can be undone by the WM
+            QTimer.singleShot(0, lambda: self._raise_popup(obj))
         return super().eventFilter(obj, ev)
 
     @staticmethod
@@ -3227,14 +3292,6 @@ class LibgenDialog(QDialog):
         try:
             obj.raise_()
             obj.activateWindow()
-            try:
-                with open("/tmp/libgen_popups.log", "a") as _f:
-                    _f.write(
-                        f"  RAISED {type(obj).__name__} visible={obj.isVisible()} "
-                        f"active={QApplication.activeWindow()!r}\n"
-                    )
-            except Exception:
-                pass
         except RuntimeError:
             pass  # popup already deleted
 
