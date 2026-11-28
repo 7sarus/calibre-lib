@@ -11,15 +11,12 @@
 
 ### Improvements & fixes
 
-- Downloads are written to a temp file and size-verified before being moved into place; destination collisions are reserved atomically.
-- Restored TLS certificate verification on download requests.
-- Import results now count only books that actually landed in the library.
-- A crashed worker always emits `all_done`, so the queue can no longer stall.
-- "Download Selected" respects the selection, hidden rows are skipped, and auto-retry is capped at two passes.
-- CSV import hardened for UTF-16 files, hyphenated ISBNs, and unusual delimiters; CSV import no longer overwrites Hardcover preferences.
-- Mirror extensions are sanitized, concurrent searches are guarded, and mirror pings run asynchronously.
-- Removed the dead `hardcover.py` module and its unused preferences.
-- Removed the Bookracy backend, dual-engine failover, and "Retry with Bookracy" action — the service no longer resolves. LibGen search and downloads are unaffected.
+- **Bookracy removed:** the service no longer resolves, so the Bookracy backend, dual-engine failover, and "Retry with Bookracy" action are gone. LibGen search and downloads are unaffected.
+- **Download integrity:** temp-file writes with size verification, atomic destination reservation, and restored TLS certificate verification.
+- **Queue and worker reliability:** crashed workers always emit `all_done`, "Download Selected" respects the selection, hidden rows are skipped, and auto-retry is capped at two passes.
+- **Import fixes:** CSV importer handles UTF-16, hyphenated ISBNs, and unusual delimiters without clobbering Hardcover preferences; summaries count only books actually added.
+- **Search and mirrors:** concurrent-search guard, sanitized mirror extensions, async pings, plus fixes for stale `first_link`, language resets, and queue totals after single removals.
+- **Cleanup:** removed the dead `hardcover.py` module and its unused preferences.
 
 ## v1.90b "Ducky"
 
