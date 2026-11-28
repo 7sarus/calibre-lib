@@ -7,7 +7,7 @@
 ### New features
 
 - **One Downloads view:** the separate Queued segment is gone. Books waiting to start now appear in the Downloading view, counted together with active downloads.
-- **Popups open in front:** dialogs and message boxes now raise themselves and request focus, fixing most cases of an app-modal window appearing behind the main dialog.
+- **Popups open in front:** click-triggered dialogs raise themselves; completion messages and prompts render in-window so they cannot open behind the plugin on Wayland.
 
 ### Improvements & fixes
 

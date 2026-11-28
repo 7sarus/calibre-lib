@@ -78,7 +78,7 @@ HTML_CLASSIC_TABLE = """
 
 
 def test_imports():
-    print("[1/6] Testing module imports and dual-mode compatibility...")
+    print("[1/7] Testing module imports and dual-mode compatibility...")
     import ui
     import dialog
     import workers
@@ -90,7 +90,7 @@ def test_imports():
 
 
 def test_parsing_libgen_plus():
-    print("[2/6] Testing LibGen Plus (#tablelibgen) HTML parser...")
+    print("[2/7] Testing LibGen Plus (#tablelibgen) HTML parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_LIBGEN_PLUS, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -104,7 +104,7 @@ def test_parsing_libgen_plus():
 
 
 def test_parsing_comics_colspan():
-    print("[3/6] Testing Comics collapsed colspan=5 parser...")
+    print("[3/7] Testing Comics collapsed colspan=5 parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_COMICS_COLSPAN, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -117,7 +117,7 @@ def test_parsing_comics_colspan():
 
 
 def test_parsing_classic_table():
-    print("[4/6] Testing Classic LibGen (table.c) parser...")
+    print("[4/7] Testing Classic LibGen (table.c) parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_CLASSIC_TABLE, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -131,7 +131,7 @@ def test_parsing_classic_table():
 
 
 def test_deduplication_and_diagnostics():
-    print("[5/6] Testing book deduplication & diagnostic collector...")
+    print("[5/7] Testing book deduplication & diagnostic collector...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
 
     b1 = LibgenBook()
@@ -176,9 +176,10 @@ def test_deduplication_and_diagnostics():
 
 
 def test_ui_easter_egg_and_visibility():
-    print("[6/6] Testing UI easter egg gating and activity log visibility...")
+    print("[6/7] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
-    app = QApplication.instance() or QApplication([])
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
     import dialog
     # With the plugin installed, dialog may bind calibre_plugins' config copy
     dialog.prefs["show_download_stats"] = False
@@ -206,6 +207,56 @@ def test_ui_easter_egg_and_visibility():
     assert dlg.sort_speed_btn.isHidden() is True, "sort_speed_btn should be hidden"
     print("  ✓ Redundant GUI buttons verified hidden.")
     print("  ✓ Easter egg toggle and live activity log visibility verified.")
+    dlg.close()
+
+
+def test_background_completion_popups():
+    print("[7/7] Testing background completion uses in-window overlay...")
+    from qt.core import QApplication, QEvent, QMessageBox
+    import dialog
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+    dlg = dialog.LibgenDialog(gui=None)
+
+    log_path = "/tmp/libgen_popups.log"
+    try:
+        before = open(log_path, encoding="utf-8").read().count("FILTER ERROR")
+    except FileNotFoundError:
+        before = 0
+    dlg.eventFilter(dlg, QEvent(QEvent.Type.Show))
+    try:
+        after = open(log_path, encoding="utf-8").read().count("FILTER ERROR")
+    except FileNotFoundError:
+        after = 0
+    assert after == before, "eventFilter must accept QEvent.Type.Show"
+
+    native_calls = []
+    originals = {}
+    for name in ("information", "warning", "question", "critical"):
+        originals[name] = getattr(QMessageBox, name)
+        def recorder(*a, _n=name, **k):
+            native_calls.append((_n, a[1] if len(a) > 1 else ""))
+            return QMessageBox.StandardButton.Yes
+        setattr(QMessageBox, name, staticmethod(recorder))
+    overlay_calls = []
+    original_ask = dialog.InWindowMessageBox._ask
+    def fake_ask(cls, parent, title, text, buttons):
+        overlay_calls.append(title)
+        return buttons[0][1]
+    dialog.InWindowMessageBox._ask = classmethod(fake_ask)
+    try:
+        dlg.show_stats = True
+        dlg.on_bulk_all_done([], 1, False)
+    finally:
+        dialog.InWindowMessageBox._ask = original_ask
+        for name, original in originals.items():
+            setattr(QMessageBox, name, original)
+    assert not native_calls, f"background completion opened native dialogs: {native_calls}"
+    assert "Download Failed" in overlay_calls, overlay_calls
+    assert "Preserve Failed Downloads?" in overlay_calls, overlay_calls
+    print("  ✓ Completion messages stay in-window; no native dialogs opened.")
+    dlg.close()
 
 
 def main():
@@ -219,8 +270,9 @@ def main():
         test_parsing_classic_table()
         test_deduplication_and_diagnostics()
         test_ui_easter_egg_and_visibility()
+        test_background_completion_popups()
         print("\n====================================================================")
-        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (6/6)")
+        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (7/7)")
         print("====================================================================")
         return 0
     except AssertionError as e:
