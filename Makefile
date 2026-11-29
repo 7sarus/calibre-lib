@@ -2,7 +2,7 @@ PLUGIN_NAME = libgen_downloader.zip
 SOURCES = __init__.py ui.py dialog.py scraper.py workers.py queue_manager.py config.py progress_delegate.py csv_importer.py review_dialog.py log_collector.py plugin-import-name-libgen_store.txt images/icon.png
 COMMIT_COUNT = $(shell git rev-list --count HEAD 2>/dev/null || echo "449")
 
-.PHONY: all build install uninstall test clean release release-beta
+.PHONY: all build install uninstall test clean release
 
 all: build
 
@@ -32,14 +32,6 @@ test: install
 clean:
 	rm -f $(PLUGIN_NAME) *.pyc libgen_store.zip
 	rm -rf __pycache__
-
-release-beta: build
-	@if [ -z "$(TAG)" ]; then echo "Error: TAG is required (e.g. make release-beta TAG=v1.10b)"; exit 1; fi
-	@echo "Creating and publishing beta release hook for $(TAG)..."
-	git tag -f -a $(TAG) -m "$(TAG) Beta Release"
-	git push origin $(TAG)
-	gh release create $(TAG) $(PLUGIN_NAME) --title "$(TAG) (Beta)" --prerelease --generate-notes || gh release upload $(TAG) $(PLUGIN_NAME) --clobber
-	@echo "✓ Beta release $(TAG) published successfully."
 
 release: build
 	@if [ -z "$(TAG)" ]; then echo "Error: TAG is required (e.g. make release TAG=v1.1.0)"; exit 1; fi
