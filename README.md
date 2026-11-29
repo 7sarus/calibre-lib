@@ -128,6 +128,8 @@ Join our community on Telegram: [**t.me/devvdump**](https://t.me/devvdump) for d
 
 ## Releases & Version History
 
+- **[v2.0.1](https://github.com/7sarus/calibre-lib/releases/tag/v2.0.1)**:
+  - Fixed a resize crash after an in-window completion prompt closed.
 - **[v2.0 "Negasonic Teenage Warhead"](https://github.com/7sarus/calibre-lib/releases/tag/v2.0)**:
   - Simplified queue views: waiting books appear in the Downloading view; popups raise to the front and completion prompts render inside the window.
   - Hardened downloads: temp-file writes with size verification, atomic destination reservation, and restored TLS checks.

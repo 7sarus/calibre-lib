@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.0.1
+
+[Full release notes](docs/releases/v2.0.1.md)
+
+### Improvements & fixes
+
+- Fixed a `RuntimeError` on window resize after an in-window completion prompt closed — the deleted overlay reference is now cleared.
+
 ## v2.0 "Negasonic Teenage Warhead ☢️"
 
 [Full release notes](docs/releases/v2.0.md)
