@@ -7,6 +7,22 @@ on:
       - 'v*b*'
       - 'v*-beta*'
       - 'v*.b*'
+    paths:
+      - 'Makefile'
+      - '__init__.py'
+      - 'ui.py'
+      - 'dialog.py'
+      - 'scraper.py'
+      - 'workers.py'
+      - 'queue_manager.py'
+      - 'config.py'
+      - 'progress_delegate.py'
+      - 'csv_importer.py'
+      - 'review_dialog.py'
+      - 'log_collector.py'
+      - 'plugin-import-name-libgen_store.txt'
+      - 'images/icon.png'
+      - '.github/workflows/build-beta.yml'
   workflow_dispatch:
 
 jobs:
