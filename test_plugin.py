@@ -78,7 +78,7 @@ HTML_CLASSIC_TABLE = """
 
 
 def test_imports():
-    print("[1/7] Testing module imports and dual-mode compatibility...")
+    print("[1/8] Testing module imports and dual-mode compatibility...")
     import ui
     import dialog
     import workers
@@ -90,7 +90,7 @@ def test_imports():
 
 
 def test_parsing_libgen_plus():
-    print("[2/7] Testing LibGen Plus (#tablelibgen) HTML parser...")
+    print("[2/8] Testing LibGen Plus (#tablelibgen) HTML parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_LIBGEN_PLUS, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -104,7 +104,7 @@ def test_parsing_libgen_plus():
 
 
 def test_parsing_comics_colspan():
-    print("[3/7] Testing Comics collapsed colspan=5 parser...")
+    print("[3/8] Testing Comics collapsed colspan=5 parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_COMICS_COLSPAN, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -117,7 +117,7 @@ def test_parsing_comics_colspan():
 
 
 def test_parsing_classic_table():
-    print("[4/7] Testing Classic LibGen (table.c) parser...")
+    print("[4/8] Testing Classic LibGen (table.c) parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_CLASSIC_TABLE, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -131,7 +131,7 @@ def test_parsing_classic_table():
 
 
 def test_deduplication_and_diagnostics():
-    print("[5/7] Testing book deduplication & diagnostic collector...")
+    print("[5/8] Testing book deduplication & diagnostic collector...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
 
     b1 = LibgenBook()
@@ -176,7 +176,7 @@ def test_deduplication_and_diagnostics():
 
 
 def test_ui_easter_egg_and_visibility():
-    print("[6/7] Testing UI easter egg gating and activity log visibility...")
+    print("[6/8] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
     global _QT_APP
     _QT_APP = QApplication.instance() or QApplication([])
@@ -211,7 +211,7 @@ def test_ui_easter_egg_and_visibility():
 
 
 def test_background_completion_popups():
-    print("[7/7] Testing background completion uses in-window overlay...")
+    print("[7/8] Testing background completion uses in-window overlay...")
     from qt.core import QApplication, QEvent, QMessageBox
     import dialog
 
@@ -259,6 +259,35 @@ def test_background_completion_popups():
     dlg.close()
 
 
+def test_overlay_cleanup():
+    print("[8/8] Testing in-window overlay cleanup before resize...")
+    from qt.core import (QApplication, QEventLoop, QMessageBox, QPushButton,
+                         QResizeEvent, QSize, QTimer)
+    import dialog
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+    dlg = dialog.LibgenDialog(gui=None)
+
+    def click_yes():
+        for btn in dlg.findChildren(QPushButton):
+            if btn.text() == "Yes":
+                btn.click()
+                return
+        raise AssertionError("overlay Yes button not found")
+    QTimer.singleShot(0, click_yes)
+    result = dialog.InWindowMessageBox.question(dlg, "Preserve Failed Downloads?", "Keep failed items?")
+    assert result == QMessageBox.StandardButton.Yes
+
+    loop = QEventLoop()
+    QTimer.singleShot(100, loop.quit)
+    loop.exec()  # deliver deferred delete of the overlay
+    assert getattr(dlg, "completion_overlay", None) is None, "stale overlay reference"
+    dlg.resizeEvent(QResizeEvent(QSize(900, 700), dlg.size()))
+    print("  ✓ Resize after overlay close is clean.")
+    dlg.close()
+
+
 def main():
     print("====================================================================")
     print("  LibGen Downloader Offline Unit & Regression Test Suite")
@@ -271,8 +300,9 @@ def main():
         test_deduplication_and_diagnostics()
         test_ui_easter_egg_and_visibility()
         test_background_completion_popups()
+        test_overlay_cleanup()
         print("\n====================================================================")
-        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (7/7)")
+        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (8/8)")
         print("====================================================================")
         return 0
     except AssertionError as e:

@@ -393,6 +393,7 @@ class InWindowMessageBox(QFrame):
         loop.exec()
         overlay.hide()
         overlay.deleteLater()
+        parent.completion_overlay = None  # stale reference breaks resizeEvent after deferred delete
         return result[0]
 
     @classmethod
