@@ -38,6 +38,16 @@ A Calibre plugin that adds a toolbar button (`Ctrl+Shift+L`) for searching, queu
 4. Click **Load plugin from file** and select `libgen_downloader.zip`.
 5. Restart Calibre.
 
+### Recent nightly builds (CI)
+
+| Nightly | Branch | Date | Commit | Download |
+| --- | --- | --- | --- | --- |
+| Nightly | `master` | 2026-11-29 | `ae01617` | [libgen_downloader.zip](https://github.com/7sarus/calibre-lib/actions/runs/46249816088/artifacts/15304953995) |
+| Nightly | `beta` | 2026-11-29 | `87f02a7` | [libgen_downloader.zip](https://github.com/7sarus/calibre-lib/actions/runs/46249814088/artifacts/15305765947) |
+| Nightly | `beta` | 2026-11-22 | `5ec36bb` | [libgen_downloader.zip](https://github.com/7sarus/calibre-lib/actions/runs/45051470622/artifacts/14765667309) |
+| Nightly | `master` | 2026-11-22 | `ab7153e` | [libgen_downloader.zip](https://github.com/7sarus/calibre-lib/actions/runs/45051465608/artifacts/14765966413) |
+| Nightly | `master` | 2026-11-22 | `aa2b15b` | [libgen_downloader.zip](https://github.com/7sarus/calibre-lib/actions/runs/45050171600/artifacts/14765152745) |
+
 ### Install from Source (Using Make)
 
 ```bash
