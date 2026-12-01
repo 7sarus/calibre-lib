@@ -24,3 +24,12 @@ venv/
 benchmark.log
 *.log
 .ai/
+
+# Local internal / agent docs
+llm.md
+AGENTS.md
+INTERNAL_CHANGELOG.md
+download-optimization-notes.md
+search-optimization-notes.md
+gen_flowchart.py
+flowchart.png
