@@ -221,7 +221,10 @@ class LibgenScraper:
         def book_matches_lang(b):
             if not has_lang_filter:
                 return True
-            return any(l in (b.language or "").lower() for l in pref_langs)
+            lang = (b.language or "").lower()
+            if not lang:
+                return True  # unknown language is not a mismatch (same rule as _filter_and_rank)
+            return any(l in lang for l in pref_langs)
 
         pref_fmt = (preferred_format or "").strip().upper()
         has_format_filter = bool(pref_fmt and pref_fmt != "ANY")
@@ -1219,23 +1222,20 @@ class LibgenScraper:
         progress_callback=None,
         link_callback=None,
         abort_check=None,
-        fast_mode=False,
     ):
         """
         Resolves direct download links and streams files.
         Concurrently probes candidate mirrors, downloads via multi-threaded segmented
         piece-together if supported, with automatic failover to single-stream mirror downloads.
-        In fast_mode: uses 3s probe timeout and skips directly to failed list without long fallback chains.
         """
 
         candidate_urls = self.get_fallback_detail_urls(detail_url)
         if not candidate_urls:
             raise Exception("No candidate mirror URLs found")
 
-        probe_timeout = 3.0 if fast_mode else 10.0
+        probe_timeout = 10.0
         if log_callback:
-            mode_tag = " [Fast Mode]" if fast_mode else ""
-            log_callback(f"Probing {len(candidate_urls)} candidate mirrors concurrently for MD5 file{mode_tag}...")
+            log_callback(f"Probing {len(candidate_urls)} candidate mirrors concurrently for MD5 file...")
 
         # Step 1: Concurrently probe candidate mirrors
         working_sources = []
@@ -1263,10 +1263,6 @@ class LibgenScraper:
             for future in futures:
                 future.cancel()
             pool.shutdown(wait=False)
-
-        # Fast Mode check: if no responsive mirrors after fast probe, skip immediately
-        if fast_mode and not working_sources:
-            raise Exception("Skipped (troubled / unresponsive mirrors in fast mode)")
 
         # Step 2: Check if multi-segment parallel download is viable
         # Lowered threshold: segmented mode benefits even small files because
@@ -1327,8 +1323,6 @@ class LibgenScraper:
             except Exception as seg_err:
                 if abort_check and abort_check():
                     raise Exception("Stopped by user")
-                if fast_mode:
-                    raise Exception(f"Skipped (fast mode segmented error: {seg_err})")
                 if log_callback:
                     log_callback(f"⚠ Segmented download error ({seg_err}). Falling back to single-stream...")
 
@@ -1364,15 +1358,9 @@ class LibgenScraper:
                 except Exception as stream_err:
                     if abort_check and abort_check():
                         raise Exception("Stopped by user")
-                    if fast_mode:
-                        raise Exception(f"Skipped (fast mode stream error on {host}: {stream_err})")
                     if log_callback:
                         log_callback(f"Stream error on {host}: {stream_err}. Retrying next source...")
                     continue
-
-        # In Fast Mode, skip long sequential fallback chain
-        if fast_mode:
-            raise Exception("Skipped (fast mode: all online candidate mirrors failed)")
 
         # Step 4: Lean Secondary Fallback (Non-MD5 Title Search) before exhaustive sequential probe
         if not working_sources and book_title:
@@ -1392,7 +1380,6 @@ class LibgenScraper:
                     progress_callback=progress_callback,
                     link_callback=link_callback,
                     abort_check=abort_check,
-                    fast_mode=fast_mode,
                 )
 
         # Step 5: Sequential fallback across all candidate URLs if probe missed anything
@@ -1437,6 +1424,7 @@ class LibgenScraper:
                     pass
                 return destination_path, cover_url
             except Exception as e:
+                last_error = e
                 if abort_check and abort_check():
                     raise Exception("Stopped by user")
         raise Exception(f"All mirrors failed: {last_error or 'Could not resolve download links'}")

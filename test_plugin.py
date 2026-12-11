@@ -78,7 +78,7 @@ HTML_CLASSIC_TABLE = """
 
 
 def test_imports():
-    print("[1/8] Testing module imports and dual-mode compatibility...")
+    print("[1/11] Testing module imports and dual-mode compatibility...")
     import ui
     import dialog
     import workers
@@ -90,7 +90,7 @@ def test_imports():
 
 
 def test_parsing_libgen_plus():
-    print("[2/8] Testing LibGen Plus (#tablelibgen) HTML parser...")
+    print("[2/11] Testing LibGen Plus (#tablelibgen) HTML parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_LIBGEN_PLUS, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -104,7 +104,7 @@ def test_parsing_libgen_plus():
 
 
 def test_parsing_comics_colspan():
-    print("[3/8] Testing Comics collapsed colspan=5 parser...")
+    print("[3/11] Testing Comics collapsed colspan=5 parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_COMICS_COLSPAN, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -117,7 +117,7 @@ def test_parsing_comics_colspan():
 
 
 def test_parsing_classic_table():
-    print("[4/8] Testing Classic LibGen (table.c) parser...")
+    print("[4/11] Testing Classic LibGen (table.c) parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_CLASSIC_TABLE, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -131,7 +131,7 @@ def test_parsing_classic_table():
 
 
 def test_deduplication_and_diagnostics():
-    print("[5/8] Testing book deduplication & diagnostic collector...")
+    print("[5/11] Testing book deduplication & diagnostic collector...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
 
     b1 = LibgenBook()
@@ -176,7 +176,7 @@ def test_deduplication_and_diagnostics():
 
 
 def test_ui_easter_egg_and_visibility():
-    print("[6/8] Testing UI easter egg gating and activity log visibility...")
+    print("[6/11] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
     global _QT_APP
     _QT_APP = QApplication.instance() or QApplication([])
@@ -211,7 +211,7 @@ def test_ui_easter_egg_and_visibility():
 
 
 def test_background_completion_popups():
-    print("[7/8] Testing background completion uses in-window overlay...")
+    print("[7/11] Testing background completion uses in-window overlay...")
     from qt.core import QApplication, QEvent, QMessageBox
     import dialog
 
@@ -248,6 +248,21 @@ def test_background_completion_popups():
     try:
         dlg.show_stats = True
         dlg.on_bulk_all_done([], 1, False)
+        closing_probe = []
+        original_probe = dialog.InWindowMessageBox._ask
+
+        def probe_ask(cls, parent, title, text, buttons):
+            closing_probe.append(title)
+            return buttons[0][1]
+
+        dialog.InWindowMessageBox._ask = classmethod(probe_ask)
+        try:
+            dlg._closing = True
+            dlg.on_bulk_all_done([], 1, False)
+        finally:
+            dialog.InWindowMessageBox._ask = original_probe
+            dlg._closing = False
+        assert not closing_probe, f"closing dialog opened a modal: {closing_probe}"
     finally:
         dialog.InWindowMessageBox._ask = original_ask
         for name, original in originals.items():
@@ -260,7 +275,7 @@ def test_background_completion_popups():
 
 
 def test_overlay_cleanup():
-    print("[8/8] Testing in-window overlay cleanup before resize...")
+    print("[8/11] Testing in-window overlay cleanup before resize...")
     from qt.core import (QApplication, QEventLoop, QMessageBox, QPushButton,
                          QResizeEvent, QSize, QTimer)
     import dialog
@@ -288,6 +303,213 @@ def test_overlay_cleanup():
     dlg.close()
 
 
+def test_bandwidth_panel():
+    print("[9/11] Testing sidebar bandwidth panel...")
+    import time
+    import tempfile
+    from qt.core import QApplication
+    import dialog
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+    prev_bytes = dialog.prefs.get("all_time_download_bytes", 0)
+    prev_secs = dialog.prefs.get("all_time_download_seconds", 0.0)
+    prev_action = dialog.prefs.get("download_action", "Import to Calibre")
+    prev_queue = list(dialog.prefs.get("saved_queue_items", []) or [])
+    dialog.prefs["all_time_download_bytes"] = 2048 * 1024
+    dialog.prefs["all_time_download_seconds"] = 1.0
+    dialog.prefs["download_action"] = "Save to Folder"
+    try:
+        dlg = dialog.LibgenDialog(gui=None)
+        dummy_book = LibgenBook()
+        dummy_book.title = "Test"
+        dummy_book.author = "Tester"
+        dummy_book.extension = "epub"
+        dummy_book.md5 = "0" * 32
+        dlg.queue_manager.set_items([{"book": dummy_book, "status": "Queued"}])
+        assert dlg.bw_current_label.text() == "0 KB/s"
+        assert dlg.bw_download_label.text() == "—"
+        assert dlg.bw_session_label.text() == "—"
+        assert dlg.bw_alltime_label.text() == "2.00 MB/s"
+
+        dlg._bw_run_start = time.time() - 1.0
+        dlg.on_item_progress(0, 512 * 1024, 1024 * 1024, 1500.0)
+        assert dlg.bw_current_label.text() == "1.46 MB/s", dlg.bw_current_label.text()
+        assert dlg.bw_download_label.text() != "—"
+        assert dlg.bw_session_label.text() != "—"
+
+        with tempfile.NamedTemporaryFile(delete=False) as tf:
+            tf.write(b"x" * (1024 * 1024))
+            tmp_path = tf.name
+        try:
+            orig_ask = dialog.InWindowMessageBox._ask
+            orig_show_stats = dlg.show_stats
+            dlg.show_stats = False
+            dialog.InWindowMessageBox._ask = classmethod(lambda cls, p, t, m, b: b[0][1])
+            try:
+                dlg.bulk_start_time = time.time() - 2.0
+                dlg._bw_run_start = dlg.bulk_start_time
+                dlg.on_bulk_all_done([{"index": 0, "book": dummy_book, "file_path": tmp_path}], 0, False)
+            finally:
+                dialog.InWindowMessageBox._ask = orig_ask
+                dlg.show_stats = orig_show_stats
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
+        assert dlg.bw_current_label.text() == "0 KB/s"
+        assert dlg.bw_download_label.text() != "—"
+        assert dlg.bw_session_label.text() != "—"
+        assert dialog.prefs["all_time_download_bytes"] == 3072 * 1024
+        dlg.close()
+        print("  ✓ Bandwidth panel live, session, and all-time updates verified.")
+    finally:
+        dialog.prefs["all_time_download_bytes"] = prev_bytes
+        dialog.prefs["all_time_download_seconds"] = prev_secs
+        dialog.prefs["download_action"] = prev_action
+        dialog.prefs["saved_queue_items"] = prev_queue
+
+
+def test_auto_download_queued():
+    print("[10/11] Testing auto-download toggle, enqueue pickup, and queue resume...")
+    from qt.core import QApplication
+    import dialog
+    from workers import BulkDownloadWorker
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+    prev_auto = dialog.prefs.get("auto_download_queued", True)
+    prev_queue = list(dialog.prefs.get("saved_queue_items", []) or [])
+    dialog.prefs["auto_download_queued"] = True
+    try:
+        dlg = dialog.LibgenDialog(gui=None)
+        assert not hasattr(dlg, "fast_mode_checkbox"), "fast_mode_checkbox should be removed"
+        assert not hasattr(dlg, "auto_retry_checkbox"), "auto_retry_checkbox should be removed"
+        started_calls = []
+        dlg.start_bulk_download = lambda target_indices=None: started_calls.append(list(target_indices) if target_indices is not None else None)
+
+        b1 = LibgenBook()
+        b1.title = "Book 1"
+        b1.author = "Author 1"
+        b1.extension = "EPUB"
+        b1.detail_url = "https://libgen.li/ads.php?md5=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+        b2 = LibgenBook()
+        b2.title = "Book 2"
+        b2.author = "Author 2"
+        b2.extension = "EPUB"
+        b2.detail_url = "https://libgen.li/ads.php?md5=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+        dlg.queue_manager.set_items([])
+        dlg.search_results = [b1, b2]
+        dlg.populate_results_table()
+        dlg.results_table.selectRow(0)
+        dlg.queue_selected_results()
+        assert started_calls == [[0]], f"Expected auto-start for [0], got {started_calls}"
+
+        class DummyWorker:
+            def __init__(self):
+                self.enqueued = []
+            def isRunning(self):
+                return True
+            def enqueue_indices(self, idxs):
+                self.enqueued.extend(idxs)
+
+        dummy_worker = DummyWorker()
+        dlg.download_worker = dummy_worker
+        dlg.session_target_indices = [0]
+        dlg.session_total = 1
+        dlg.results_table.selectRow(0)
+        dlg.queue_selected_results()
+        assert dummy_worker.enqueued == [1], f"Expected live enqueue [1], got {dummy_worker.enqueued}"
+        assert dlg.session_total == 2, f"Expected session_total 2, got {dlg.session_total}"
+
+        w = BulkDownloadWorker(dlg.queue_manager, target_indices=[0])
+        assert [idx for idx, _ in w._collect_pending(set(), set())] == [0]
+        w.enqueue_indices([1])
+        assert [idx for idx, _ in w._collect_pending({0}, {0})] == [1]
+
+        # Retry Failed must refuse while a download runs, without touching rows
+        warned = []
+        orig_warning = dialog.QMessageBox.warning
+        dialog.QMessageBox.warning = staticmethod(lambda *a, **k: warned.append(a[1] if len(a) > 1 else ""))
+        try:
+            dlg.queue_manager.set_items([{"book": b1, "status": "Failed: timeout"}])
+            dlg.download_worker = DummyWorker()
+            dlg.retry_failed_downloads()
+        finally:
+            dialog.QMessageBox.warning = orig_warning
+        assert warned, "retry_failed_downloads must warn while a download runs"
+        assert dlg.queue_manager[0]["status"].startswith("Failed"), dlg.queue_manager[0]["status"]
+
+        # Download Selected on an already-downloaded row must not start a worker
+        dlg.download_worker = None
+        started_calls.clear()
+        dlg.queue_manager.set_items([{"book": b1, "status": "Downloaded"}])
+        dlg.search_results = [b1]
+        dlg.populate_results_table()
+        dlg.results_table.selectRow(0)
+        dlg.download_selected_now()
+        assert started_calls == [], f"already-downloaded row started a worker: {started_calls}"
+
+        # One shared guard: a running search blocks both start paths
+        class DummySearch:
+            def isRunning(self):
+                return True
+        dlg.search_worker = DummySearch()
+        dlg.start_search_queue()
+        assert dlg.search_queue_worker is None, "queue search started over a running search"
+        dlg.search_worker = None
+
+        # Restore a queued queue for the auto-resume assertions below
+        dlg.queue_manager.set_items([{"book": b1, "status": "Queued"}, {"book": b2, "status": "Queued"}])
+
+        dlg.download_worker = None
+        started_calls.clear()
+        dlg.auto_download_checkbox.setChecked(False)
+        dlg._auto_resume_queued()
+        assert started_calls == [], f"Should not auto-resume when disabled, got {started_calls}"
+
+        dlg.auto_download_checkbox.setChecked(True)
+        assert started_calls == [[0, 1]], f"Expected auto-resume on toggle ON, got {started_calls}"
+
+        dlg.close()
+        print("  ✓ Auto-download trigger, active worker enqueue, and resume verified.")
+    finally:
+        dialog.prefs["auto_download_queued"] = prev_auto
+        dialog.prefs["saved_queue_items"] = prev_queue
+
+
+def test_csv_import_without_status():
+    print("[11/11] Testing CSV import without a status column...")
+    import tempfile
+    from qt.core import QApplication
+    import csv_importer
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+    dlg = csv_importer.CsvImportDialog(None)
+    fd, path = tempfile.mkstemp(suffix=".csv", text=True)
+    try:
+        import os as _os
+        with _os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write("title,author,isbn\n")
+            f.write("Dune,Frank Herbert,9780441013593\n")
+            f.write("Neuromancer,William Gibson,9780441569595\n")
+        dlg.parse_csv_file(path)
+        assert len(dlg.fetched_books) == 2, f"Expected 2 rows without a status column, got {len(dlg.fetched_books)}"
+        assert dlg.fetched_books[0]["title"] == "Dune", dlg.fetched_books[0]
+        assert dlg.fetched_books[0]["best_isbn"] == "9780441013593", dlg.fetched_books[0]
+    finally:
+        try:
+            import os as _os
+            _os.remove(path)
+        except OSError:
+            pass
+        dlg.close()
+    print("  ✓ Statusless CSV parses every row (was silently returning zero).")
+
+
 def main():
     print("====================================================================")
     print("  LibGen Downloader Offline Unit & Regression Test Suite")
@@ -301,8 +523,11 @@ def main():
         test_ui_easter_egg_and_visibility()
         test_background_completion_popups()
         test_overlay_cleanup()
+        test_bandwidth_panel()
+        test_auto_download_queued()
+        test_csv_import_without_status()
         print("\n====================================================================")
-        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (8/8)")
+        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (11/11)")
         print("====================================================================")
         return 0
     except AssertionError as e:

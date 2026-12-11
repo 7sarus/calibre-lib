@@ -13,6 +13,14 @@ import threading
 from calibre.utils.config import JSONConfig
 
 _prefs_lock = threading.Lock()
+
+# Worker threads queue their writes here instead of touching prefs directly:
+# a JSONConfig write serialises the whole dict, and a concurrent insert from the
+# GUI thread raises "dictionary changed size during iteration" inside json_dumps.
+_deferred_lock = threading.Lock()
+_deferred_mirror_hits = []
+_deferred_cdn_speeds = {}
+_deferred_pending_searches = []
 from qt.core import (
     QWidget,
     QVBoxLayout,
@@ -30,7 +38,7 @@ from qt.core import (
 # Plugin Version definitions
 PLUGIN_VERSION = (2, 0, 1)
 _BASE_VERSION_STR = "v2.0.1"
-_BUILD_COMMIT = "203"
+_BUILD_COMMIT = "202"
 
 
 
@@ -88,8 +96,10 @@ prefs.defaults["search_timeout"] = 8
 prefs.defaults["show_download_stats"] = False
 prefs.defaults["show_cats"] = False
 prefs.defaults["fastest_cdns"] = {}
+prefs.defaults["all_time_download_bytes"] = 0
+prefs.defaults["all_time_download_seconds"] = 0.0
 prefs.defaults["unique_results"] = True
-prefs.defaults["fast_mode"] = False
+prefs.defaults["auto_download_queued"] = True
 prefs.defaults["concurrent_downloads"] = 1
 prefs.defaults["download_action"] = "Import to Calibre"
 prefs.defaults["active_backend"] = "libgen"
@@ -196,23 +206,29 @@ def record_mirror_latency(mirror_url, latency_ms):
         prefs["mirror_latencies"] = lats
 
 def record_successful_mirror(mirror_url):
-    """Persists mirror success and promotes the most successful mirror to primary."""
+    """Queues a mirror success. Applied to prefs by flush_deferred_prefs() on the GUI thread."""
     if not mirror_url:
         return
     clean = normalize_mirror_url(mirror_url)
     if clean:
-        with _prefs_lock:
-            prefs["last_successful_mirror"] = clean
-            counts = prefs.get("mirror_success_counts", {})
-            if not isinstance(counts, dict):
-                counts = {}
-            counts[clean] = int(counts.get(clean, 0)) + 1
-            prefs["mirror_success_counts"] = dict(
-                sorted(counts.items(), key=lambda item: item[1], reverse=True)[:20]
-            )
-            best = max(counts, key=counts.get)
-            if best in get_mirrors():
-                prefs["primary_mirror"] = best
+        with _deferred_lock:
+            _deferred_mirror_hits.append(clean)
+
+
+def _apply_successful_mirror(clean):
+    """Persists a mirror success and promotes the most successful mirror to primary."""
+    with _prefs_lock:
+        prefs["last_successful_mirror"] = clean
+        counts = prefs.get("mirror_success_counts", {})
+        if not isinstance(counts, dict):
+            counts = {}
+        counts[clean] = int(counts.get(clean, 0)) + 1
+        prefs["mirror_success_counts"] = dict(
+            sorted(counts.items(), key=lambda item: item[1], reverse=True)[:20]
+        )
+        best = max(counts, key=counts.get)
+        if best in get_mirrors():
+            prefs["primary_mirror"] = best
 
 def add_custom_mirror(url):
     with _prefs_lock:
@@ -307,21 +323,27 @@ def reset_session_cdns():
 
 
 def record_cdn_speed(host, speed_kb):
-    """Records CDN bandwidth and saves the top fastest CDNs to preferences."""
+    """Records CDN bandwidth for the session and queues it for the next prefs flush."""
+    if not host or speed_kb <= 0:
+        return
+    host = host.lower().strip()
     with _prefs_lock:
-        if not host or speed_kb <= 0:
-            return
-        host = host.lower().strip()
         _SESSION_CDN_SPEEDS[host] = max(_SESSION_CDN_SPEEDS.get(host, 0.0), round(float(speed_kb), 1))
+    with _deferred_lock:
+        prev = _deferred_cdn_speeds.get(host, 0.0)
+        if speed_kb > prev:
+            _deferred_cdn_speeds[host] = round(float(speed_kb), 1)
+
+
+def _apply_cdn_speed(host, speed_kb):
+    """Saves one CDN speed to prefs, keeping the top 10 fastest."""
+    with _prefs_lock:
         cdns = prefs.get("fastest_cdns", {})
         if not isinstance(cdns, dict):
             cdns = {}
-        prev = cdns.get(host, 0.0)
-        if speed_kb > prev:
+        if speed_kb > cdns.get(host, 0.0):
             cdns[host] = round(float(speed_kb), 1)
-        # Keep top 10 fastest
-        sorted_cdns = dict(sorted(cdns.items(), key=lambda item: item[1], reverse=True)[:10])
-        prefs["fastest_cdns"] = sorted_cdns
+        prefs["fastest_cdns"] = dict(sorted(cdns.items(), key=lambda item: item[1], reverse=True)[:10])
 
 
 def get_session_cdns():
@@ -331,11 +353,57 @@ def get_session_cdns():
 
 
 def get_fastest_cdns():
-    """Returns a list of (host, speed_kb) tuples sorted by bandwidth descending."""
+    """Returns a list of (host, speed_kb) tuples sorted by bandwidth descending.
+
+    Merges still-unflushed worker measurements so ranking sees the fresh numbers.
+    """
     cdns = prefs.get("fastest_cdns", {})
     if not isinstance(cdns, dict):
-        return []
+        cdns = {}
+    cdns = dict(cdns)
+    with _deferred_lock:
+        for host, speed in _deferred_cdn_speeds.items():
+            if speed > float(cdns.get(host, 0.0) or 0.0):
+                cdns[host] = speed
     return sorted(cdns.items(), key=lambda item: item[1], reverse=True)
+
+
+def flush_deferred_prefs():
+    """Applies worker-thread writes to prefs. Call from the GUI thread only."""
+    with _deferred_lock:
+        if not (_deferred_mirror_hits or _deferred_cdn_speeds or _deferred_pending_searches):
+            return
+        hits = _deferred_mirror_hits[:]
+        cdns = dict(_deferred_cdn_speeds)
+        searches = _deferred_pending_searches[:]
+        _deferred_mirror_hits.clear()
+        _deferred_cdn_speeds.clear()
+        _deferred_pending_searches.clear()
+
+    for clean in hits:
+        _apply_successful_mirror(clean)
+    for host, speed in cdns.items():
+        _apply_cdn_speed(host, speed)
+    for query in searches:
+        _apply_pending_search(query)
+
+
+def record_download_bandwidth(total_bytes, elapsed_seconds):
+    """Accumulates completed download bytes and transfer seconds for all-time average bandwidth."""
+    with _prefs_lock:
+        if total_bytes <= 0 or elapsed_seconds <= 0:
+            return
+        prefs["all_time_download_bytes"] = int(prefs.get("all_time_download_bytes", 0) or 0) + int(total_bytes)
+        prefs["all_time_download_seconds"] = float(prefs.get("all_time_download_seconds", 0.0) or 0.0) + float(elapsed_seconds)
+
+
+def get_all_time_bandwidth_stats():
+    """Returns (total_bytes, total_seconds) accumulated across all completed downloads."""
+    with _prefs_lock:
+        return (
+            max(0, int(prefs.get("all_time_download_bytes", 0) or 0)),
+            max(0.0, float(prefs.get("all_time_download_seconds", 0.0) or 0.0)),
+        )
 
 
 def get_search_history_filepath():
@@ -582,40 +650,49 @@ def cleanup_expired_history():
         _save_download_history_raw(d_filtered)
 
 
-def get_pending_searches():
-    """Returns list of pending/failed (zero-result) search queries."""
+def _read_pending_pref():
     pending = prefs.get("pending_searches", [])
     if isinstance(pending, list):
         return [p.strip() for p in pending if p and isinstance(p, str) and p.strip()]
     return []
 
 
+def get_pending_searches():
+    """Returns list of pending/failed (zero-result) search queries."""
+    flush_deferred_prefs()
+    return _read_pending_pref()
+
+
 def add_pending_search(query):
-    """Appends query to pending searches list if not already present."""
+    """Queues a zero-result query. Applied to prefs by flush_deferred_prefs()."""
     if not query or not query.strip():
         return
-    query = query.strip()
-    pending = get_pending_searches()
+    with _deferred_lock:
+        _deferred_pending_searches.append(query.strip())
+
+
+def _apply_pending_search(query):
+    """Appends query to the pending list if not already present."""
+    pending = _read_pending_pref()
     if query not in pending:
         pending.insert(0, query)  # Most recent first
-        # Keep up to 100 pending searches
-        pending = pending[:100]
-        prefs["pending_searches"] = pending
+        prefs["pending_searches"] = pending[:100]
 
 
 def remove_pending_search(query):
     """Removes query from pending searches list."""
     if not query:
         return
+    flush_deferred_prefs()
     query = query.strip()
-    pending = get_pending_searches()
+    pending = _read_pending_pref()
     if query in pending:
-        pending = [p for p in pending if p != query]
-        prefs["pending_searches"] = pending
+        prefs["pending_searches"] = [p for p in pending if p != query]
 
 
 def clear_pending_searches():
     """Wipes all pending searches."""
+    flush_deferred_prefs()
     prefs["pending_searches"] = []
 
 

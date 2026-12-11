@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Improvements & fixes
+
+- **CSV import works without a status column:** lists with only title/author/ISBN now import instead of silently loading zero books, and ISBNs are detected even when a cell directly abuts the number.
+- **Closing the window during a download** no longer leaves a background worker behind that can open an invisible prompt.
+- **Retry Failed** refuses while a download is running instead of marking rows queued with nothing to download them.
+- **Download Selected** on books already downloaded now says so instead of reporting that all downloads failed.
+- **Failed downloads report the real error** in the log instead of always "Could not resolve download links".
+- **Mirrors found on open-slum.org** are offered for confirmation instead of being added to your mirror list automatically.
+- **Large CSV imports** check the library once per book instead of twice, so the dialog stays responsive.
+- **Preferences written by download threads** are applied on the UI thread, avoiding a rare crash in the config writer.
+- **Leaner code:** shared widgets moved out of `dialog.py` into `ui_widgets.py`, an unused Designer form removed, and one place now owns each button style and the version banner.
+
 ## v2.0.1
 
 [Full release notes](docs/releases/v2.0.1.md)

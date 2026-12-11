@@ -1,5 +1,4 @@
 from qt.core import QObject, pyqtSignal
-import time
 
 class QueueManager(QObject):
     queue_updated = pyqtSignal()

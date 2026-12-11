@@ -10,6 +10,7 @@ on:
       - '__init__.py'
       - 'ui.py'
       - 'dialog.py'
+      - 'ui_widgets.py'
       - 'scraper.py'
       - 'workers.py'
       - 'queue_manager.py'
@@ -28,6 +29,7 @@ on:
       - '__init__.py'
       - 'ui.py'
       - 'dialog.py'
+      - 'ui_widgets.py'
       - 'scraper.py'
       - 'workers.py'
       - 'queue_manager.py'
@@ -56,6 +58,9 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Syntax Check
+        run: python3 -m py_compile *.py
 
       - name: Build Plugin Zip
         run: |

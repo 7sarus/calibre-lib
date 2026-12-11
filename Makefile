@@ -1,6 +1,8 @@
 PLUGIN_NAME = libgen_downloader.zip
-SOURCES = __init__.py ui.py dialog.py scraper.py workers.py queue_manager.py config.py progress_delegate.py csv_importer.py review_dialog.py log_collector.py plugin-import-name-libgen_store.txt images/icon.png
+SOURCES = __init__.py ui.py dialog.py ui_widgets.py scraper.py workers.py queue_manager.py config.py progress_delegate.py csv_importer.py review_dialog.py log_collector.py plugin-import-name-libgen_store.txt images/icon.png
 COMMIT_COUNT = $(shell git rev-list --count HEAD 2>/dev/null || echo "449")
+# Version comes from config.py so the banner cannot drift from the shipped metadata.
+BASE_VERSION = $(shell sed -n 's/^_BASE_VERSION_STR = "\(.*\)"/\1/p' config.py)
 
 .PHONY: all build install uninstall test clean release
 
@@ -13,7 +15,7 @@ $(PLUGIN_NAME): $(SOURCES)
 	@rm -f $(PLUGIN_NAME)
 	@sed -i 's/^_BUILD_COMMIT = .*/_BUILD_COMMIT = "$(COMMIT_COUNT)"/' config.py
 	@zip -q -r $(PLUGIN_NAME) $(SOURCES)
-	@echo "Successfully created $(PLUGIN_NAME) (v2.0.1-$(COMMIT_COUNT))"
+	@echo "Successfully created $(PLUGIN_NAME) ($(BASE_VERSION)-$(COMMIT_COUNT))"
 
 install: build
 	@echo "Installing $(PLUGIN_NAME) into Calibre..."
@@ -36,7 +38,7 @@ clean:
 release: build
 	@if [ -z "$(TAG)" ]; then echo "Error: TAG is required (e.g. make release TAG=v1.1.0)"; exit 1; fi
 	@echo "Creating and publishing official release hook for $(TAG)..."
-	git tag -f -a $(TAG) -m "$(TAG) Official Release"
+	git tag -a $(TAG) -m "$(TAG) Official Release"
 	git push origin $(TAG)
 	gh release create $(TAG) $(PLUGIN_NAME) --title "$(TAG)" --generate-notes || gh release upload $(TAG) $(PLUGIN_NAME) --clobber
 	@echo "✓ Official release $(TAG) published successfully."

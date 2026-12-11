@@ -13,10 +13,10 @@ from qt.core import (
 
 try:
     from calibre_plugins.libgen_store.config import prefs
+    from calibre_plugins.libgen_store.ui_widgets import PRIMARY_BUTTON_STYLE
 except ImportError:
     from config import prefs
-
-PRIMARY_BUTTON_STYLE = "font-weight: 600; padding: 5px 14px;"
+    from ui_widgets import PRIMARY_BUTTON_STYLE
 
 
 class ReviewImportDialog(QDialog):

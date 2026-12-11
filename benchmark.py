@@ -54,7 +54,6 @@ def run_benchmark():
     logger.log("START", "=== Starting Benchmark: Series 'Foundation' (5 books) ===")
     total_start = time.perf_counter()
 
-    fast_mode = "--fast" in sys.argv
     unique_mode = "--no-unique" not in sys.argv
 
     # Step 1: Initialize Scraper & Mirrors
@@ -62,8 +61,7 @@ def run_benchmark():
     mirrors = get_mirrors()
     scraper = LibgenScraper(mirrors=mirrors, timeout=15)
     t_init = time.perf_counter() - t0
-    mode_desc = " [FAST MODE]" if fast_mode else " [STANDARD MODE]"
-    logger.log("INIT", f"Loaded {len(mirrors)} mirrors: {', '.join(mirrors[:3])}...{mode_desc}", t_init)
+    logger.log("INIT", f"Loaded {len(mirrors)} mirrors: {', '.join(mirrors[:3])}...", t_init)
 
     # Step 2: Search for Series "Foundation" (max_results=5)
     logger.log("SEARCH", f"Searching for series 'Foundation' (max_results=5, unique={unique_mode})...")
@@ -126,7 +124,6 @@ def run_benchmark():
                     book_ext=book.extension,
                     log_callback=on_log,
                     link_callback=on_link,
-                    fast_mode=fast_mode,
                 )
                 t_book_end = time.perf_counter()
                 t_book_total = t_book_end - t_book_start

@@ -23,10 +23,10 @@ from qt.core import (
 
 try:
     from calibre_plugins.libgen_store.config import prefs
+    from calibre_plugins.libgen_store.ui_widgets import PRIMARY_BUTTON_STYLE
 except ImportError:
     from config import prefs
-
-PRIMARY_BUTTON_STYLE = "font-weight: 600; padding: 5px 14px;"
+    from ui_widgets import PRIMARY_BUTTON_STYLE
 
 
 class CsvImportDialog(QDialog):
@@ -156,7 +156,7 @@ class CsvImportDialog(QDialog):
                     if clean.lower() in {"title", "isbn", "titles"}:
                         continue
                     normalized = re.sub(r"[\s\-]", "", clean.upper())
-                    isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", normalized)
+                    isbn_match = re.search(r"(?<!\d)(97[89]\d{10}|\d{9}[\dX])(?!\d)", normalized)
                     isbn = isbn_match.group(1) if isbn_match else ""
                     books.append({
                         "title": clean if not isbn else "",
@@ -212,7 +212,7 @@ class CsvImportDialog(QDialog):
                         continue
                     row_str = " ".join(str(c) for c in r)
                     normalized = re.sub(r"[\s\-]", "", row_str.upper())
-                    isbn_match = re.search(r"\b(97[89]\d{10}|\d{9}[\dX])\b", normalized)
+                    isbn_match = re.search(r"(?<!\d)(97[89]\d{10}|\d{9}[\dX])(?!\d)", normalized)
                     isbn = isbn_match.group(1) if isbn_match else ""
 
                     title = r[title_col].strip() if 0 <= title_col < len(r) else ""
@@ -223,24 +223,24 @@ class CsvImportDialog(QDialog):
                     if csv_status:
                         statuses.add(csv_status)
 
-                        # If no header matched title/author columns, use first non-ISBN fields
-                        if not title and not author and not isbn:
-                            non_empty = [cell.strip() for cell in r if cell.strip()]
-                            if non_empty:
-                                title = non_empty[0]
-                                if len(non_empty) > 1:
-                                    author = non_empty[1]
+                    # If no header matched title/author columns, use first non-ISBN fields
+                    if not title and not author and not isbn:
+                        non_empty = [cell.strip() for cell in r if cell.strip()]
+                        if non_empty:
+                            title = non_empty[0]
+                            if len(non_empty) > 1:
+                                author = non_empty[1]
 
-                        if title or author or isbn:
-                            books.append({
-                                "title": title,
-                                "author": author,
-                                "best_isbn": isbn,
-                                "isbn_13": isbn if len(isbn) == 13 else "",
-                                "isbn_10": isbn if len(isbn) == 10 else "",
-                                "release_year": year,
-                                "csv_status": csv_status,
-                            })
+                    if title or author or isbn:
+                        books.append({
+                            "title": title,
+                            "author": author,
+                            "best_isbn": isbn,
+                            "isbn_13": isbn if len(isbn) == 13 else "",
+                            "isbn_10": isbn if len(isbn) == 10 else "",
+                            "release_year": year,
+                            "csv_status": csv_status,
+                        })
 
             self.fetched_books = books
             self.setup_status_filter(statuses)
@@ -330,6 +330,7 @@ class CsvImportDialog(QDialog):
 
         skip_library = self.skip_library_checkbox.isChecked()
         in_lib_matches = []
+        in_lib_cache = {}
 
         for r in selected_rows:
             if r < len(self.fetched_books):
@@ -337,7 +338,9 @@ class CsvImportDialog(QDialog):
                 isbn = b.get("best_isbn") or b.get("isbn_13") or b.get("isbn_10") or ""
                 title = b.get("title", "")
                 author = b.get("author", "")
-                if self._is_in_library(isbn, title, author):
+                found = self._is_in_library(isbn, title, author)
+                in_lib_cache[r] = found
+                if found:
                     in_lib_matches.append((r, b))
 
         if in_lib_matches:
@@ -364,7 +367,7 @@ class CsvImportDialog(QDialog):
             author = b.get("author", "")
             isbn = b.get("best_isbn") or b.get("isbn_13") or b.get("isbn_10") or ""
 
-            if skip_library and self._is_in_library(isbn, title, author):
+            if skip_library and in_lib_cache.get(r, False):
                 skipped_in_lib += 1
                 self.books_table.setItem(r, 4, QTableWidgetItem("Skipped (In Library)"))
                 continue

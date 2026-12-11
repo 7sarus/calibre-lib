@@ -7,18 +7,16 @@ import concurrent.futures
 from urllib.parse import urlparse
 
 try:
-    from qt.core import (
-        Qt, QThread, pyqtSignal, QTimer, QPixmap
-    )
+    from qt.core import QThread, pyqtSignal
 except ImportError:
     pass
 
 try:
-    from calibre_plugins.libgen_store.config import prefs, get_mirrors, get_active_backend, BACKENDS, add_pending_search
-    from calibre_plugins.libgen_store.scraper import LibgenScraper, LibgenBook, get_scraper
+    from calibre_plugins.libgen_store.config import prefs, get_mirrors, get_active_backend, add_pending_search
+    from calibre_plugins.libgen_store.scraper import LibgenScraper, get_scraper
 except ImportError:
-    from config import prefs, get_mirrors, get_active_backend, BACKENDS, add_pending_search
-    from scraper import LibgenScraper, LibgenBook, get_scraper
+    from config import prefs, get_mirrors, get_active_backend, add_pending_search
+    from scraper import LibgenScraper, get_scraper
 
 def sanitize_filename(name):
     return re.sub(r"[\\/*?:\"<>|]", "", str(name)).strip()[:100]
@@ -394,8 +392,8 @@ class CoverFetchWorker(QThread):
                     u_parsed = urlparse(u)
                     referer = f"{u_parsed.scheme}://{u_parsed.netloc}/"
                     b.addheaders = [("User-Agent", scraper.USER_AGENT), ("Referer", referer)]
-                    resp = b.open(u, timeout=4)
-                    chunk = resp.read(10 * 1024 * 1024 + 1)
+                    with b.open(u, timeout=4) as resp:
+                        chunk = resp.read(10 * 1024 * 1024 + 1)
                     if len(chunk) > 10 * 1024 * 1024:
                         continue
                     if chunk and len(chunk) > 300 and not chunk.startswith(b"<!DOCTYPE") and not chunk.startswith(b"<html"):
@@ -432,15 +430,38 @@ class BulkDownloadWorker(QThread):
     link_trying = pyqtSignal(int, str, str)        # index, url, stage ("resolving" or "streaming")
     all_done = pyqtSignal(list, int, bool)         # downloaded_items, fail_count, is_aborted
 
-    def __init__(self, items, target_indices=None, auto_retry=False, fast_mode=False, download_dir=None, concurrent_files=1, parent=None):
+    def __init__(self, items, target_indices=None, download_dir=None, concurrent_files=1, parent=None):
         super().__init__(parent)
         self.items = items
-        self.target_indices = target_indices
-        self.auto_retry = auto_retry
-        self.fast_mode = fast_mode
+        self.target_indices = list(target_indices) if target_indices is not None else None
         self.download_dir = download_dir
         self.concurrent_files = max(1, min(4, int(concurrent_files or 1)))
         self._is_aborted = False
+        self._target_lock = threading.Lock()
+
+    def enqueue_indices(self, indices):
+        """Safely appends newly queued indices so a running worker picks them up."""
+        with self._target_lock:
+            if self.target_indices is None:
+                return
+            for idx in indices:
+                if idx not in self.target_indices:
+                    self.target_indices.append(idx)
+
+    def _collect_pending(self, completed_indices, submitted_indices):
+        with self._target_lock:
+            allowed = set(self.target_indices) if self.target_indices is not None else None
+        items_snapshot = list(enumerate(list(self.items)))
+        pending = []
+        for idx, item in items_snapshot:
+            if idx in completed_indices or idx in submitted_indices:
+                continue
+            if allowed is not None and idx not in allowed:
+                continue
+            if item.get("status") in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)"):
+                continue
+            pending.append((idx, item))
+        return pending
 
 
     def abort(self):
@@ -466,19 +487,11 @@ class BulkDownloadWorker(QThread):
         try:
             downloaded_items = []
             fail_count = 0
-            retry_pass = 0
             completed_indices = set()
 
-            while not self._is_aborted:
-                fail_count = 0
+            if not self._is_aborted:
 
-                pending_items = [
-                    (idx, i) for idx, i in enumerate(self.items)
-                    if idx not in completed_indices
-                    and i.get("status") not in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)")
-                    and (self.target_indices is None or idx in self.target_indices)
-                ]
-                total_pending = len(pending_items)
+                total_pending_ref = [0]
                 current_num = [0]
                 dl_lock = threading.Lock()
                 fail_count_ref = [0]
@@ -498,10 +511,11 @@ class BulkDownloadWorker(QThread):
                         with dl_lock:
                             current_num[0] += 1
                             c_num = current_num[0]
+                            t_pending = total_pending_ref[0]
 
                         ts = time.strftime('%H:%M:%S')
                         short_title = (getattr(book, "title", None) or "Unknown")[:45]
-                        self.log_message.emit(f"[{ts}] [{c_num}/{total_pending}] Starting: \"{short_title}\"")
+                        self.log_message.emit(f"[{ts}] [{c_num}/{t_pending}] Starting: \"{short_title}\"")
                         self.item_status.emit(idx, "Resolving mirror link...")
 
                         # Mirror-supplied extension is untrusted: strip path characters
@@ -527,7 +541,6 @@ class BulkDownloadWorker(QThread):
                                 progress_callback=on_progress,
                                 link_callback=on_link,
                                 abort_check=lambda: self._is_aborted,
-                                fast_mode=self.fast_mode,
                             )
                             self.item_status.emit(idx, f"✓ Downloaded (Pending Review)|{dest_path}")
                             with dl_lock:
@@ -565,35 +578,37 @@ class BulkDownloadWorker(QThread):
                         with dl_lock:
                             fail_count_ref[0] += 1
                 with concurrent.futures.ThreadPoolExecutor(max_workers=self.concurrent_files) as pool:
-                    futures = [pool.submit(process_item, idx, item) for idx, item in pending_items]
-                    for fut in concurrent.futures.as_completed(futures):
-                        try:
-                            fut.result()
-                        except Exception as e:
-                            print(f"Uncaught thread exception: {e}")
+                    submitted_indices = set()
+                    in_flight = {}
+
+                    def _submit_pending():
+                        new_items = self._collect_pending(completed_indices, submitted_indices)
+                        if not new_items:
+                            return
+                        with dl_lock:
+                            total_pending_ref[0] += len(new_items)
+                        for idx, item in new_items:
+                            submitted_indices.add(idx)
+                            in_flight[pool.submit(process_item, idx, item)] = idx
+
+                    _submit_pending()
+                    while in_flight:
+                        done, _ = concurrent.futures.wait(
+                            list(in_flight.keys()),
+                            timeout=0.25,
+                            return_when=concurrent.futures.FIRST_COMPLETED,
+                        )
+                        for fut in done:
+                            in_flight.pop(fut, None)
+                            try:
+                                fut.result()
+                            except Exception as e:
+                                print(f"Uncaught thread exception: {e}")
+                        if not self._is_aborted:
+                            _submit_pending()
 
             
                 fail_count = fail_count_ref[0]
-
-                if not self.auto_retry or fail_count == 0 or self._is_aborted:
-                    break
-
-                retry_pass += 1
-                if retry_pass > 2:
-                    t_now = time.strftime('%H:%M:%S')
-                    self.log_message.emit(
-                        f"[{t_now}] ↻ Auto-retry limit reached (2 passes). {fail_count} item(s) still failed."
-                    )
-                    break
-
-                t_now = time.strftime('%H:%M:%S')
-                self.log_message.emit(
-                    f"[{t_now}] ↻ Auto-retry pass {retry_pass}/2. Retrying {fail_count} failed item(s) in 3 seconds..."
-                )
-                for _ in range(30):
-                    if self._is_aborted:
-                        break
-                    time.sleep(0.1)
 
             self.all_done.emit(downloaded_items, fail_count, bool(self._is_aborted))
         finally:

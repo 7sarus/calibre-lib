@@ -15,10 +15,7 @@ try:
 except ImportError:
     from queue_manager import QueueManager
 
-import threading
-import collections
 from collections import OrderedDict
-import concurrent.futures
 from urllib.parse import urlparse
 
 from qt.core import (
@@ -26,9 +23,9 @@ from qt.core import (
     QApplication,
     QDialog,
     QFrame,
-    QEventLoop,
     QVBoxLayout,
     QHBoxLayout,
+    QGridLayout,
     QLabel,
     QLineEdit,
     QPushButton,
@@ -51,14 +48,9 @@ from qt.core import (
     QTimer,
     QCheckBox,
     QSpinBox,
-    QStandardItem,
-    QStandardItemModel,
     QCompleter,
     QEvent,
-    QFormLayout,
     QByteArray,
-    QRadioButton,
-    QButtonGroup,
     QFileDialog,
 )
 
@@ -69,7 +61,6 @@ PROGRESS_BAR_STYLE = (
     "QProgressBar::chunk { background: palette(highlight); border-radius: 3px; }"
 )
 
-PRIMARY_BUTTON_STYLE = "font-weight: 600; padding: 5px 14px;"
 DANGER_BUTTON_STYLE = "font-weight: 600; padding: 5px 14px;"
 COMPACT_BUTTON_STYLE = "font-weight: 600; padding: 4px 10px;"
 FILTER_BUTTON_STYLE = "padding: 3px 10px;"
@@ -86,32 +77,26 @@ MONO_PANEL_STYLE = (
     "font-size: 11px; padding: 6px; border: 1px solid palette(mid); border-radius: 4px;"
 )
 
-class ToastOverlay(QLabel):
-    """Lightweight non-blocking floating toast notification."""
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setStyleSheet(
-            "background-color: rgba(20, 24, 30, 230); color: #00d4aa; "
-            "border: 1px solid #00d4aa; border-radius: 6px; "
-            "padding: 8px 16px; font-weight: 600; font-size: 12px;"
-        )
-        self.hide()
-        self._timer = QTimer(self)
-        self._timer.setSingleShot(True)
-        self._timer.timeout.connect(self.hide)
-
-    def show_toast(self, text, duration_ms=2200):
-        self.setText(text)
-        self.adjustSize()
-        if self.parent():
-            p_geom = self.parent().rect()
-            x = (p_geom.width() - self.width()) // 2
-            y = p_geom.height() - self.height() - 48
-            self.move(max(10, x), max(10, y))
-        self.raise_()
-        self.show()
-        self._timer.start(duration_ms)
+try:
+    from calibre_plugins.libgen_store.ui_widgets import (
+        PRIMARY_BUTTON_STYLE,
+        ToastOverlay,
+        SizeTableWidgetItem,
+        CheckableComboBox,
+        InWindowMessageBox,
+        HistorySettingsDialog,
+        format_bandwidth,
+    )
+except ImportError:
+    from ui_widgets import (
+        PRIMARY_BUTTON_STYLE,
+        ToastOverlay,
+        SizeTableWidgetItem,
+        CheckableComboBox,
+        InWindowMessageBox,
+        HistorySettingsDialog,
+        format_bandwidth,
+    )
 
 
 try:
@@ -135,26 +120,24 @@ try:
         remove_custom_mirror,
         discard_mirrors,
         PLUGIN_VERSION_STR,
-        get_fastest_cdns,
         get_session_cdns,
         reset_session_cdns,
+        record_download_bandwidth,
+        get_all_time_bandwidth_stats,
         append_search_history,
         get_search_history,
         get_search_history_filepath,
         append_download_history,
-        get_download_history,
-        clear_download_history,
-        clear_all_history,
         cleanup_expired_history,
         get_pending_searches,
         add_pending_search,
         remove_pending_search,
-        clear_pending_searches,
+        flush_deferred_prefs,
         get_active_backend,
         set_active_backend,
         BACKENDS,
     )
-    from calibre_plugins.libgen_store.scraper import LibgenScraper, LibgenBook, get_scraper
+    from calibre_plugins.libgen_store.scraper import LibgenScraper, LibgenBook
 except (ImportError, ModuleNotFoundError):
     from config import (
         prefs,
@@ -170,26 +153,24 @@ except (ImportError, ModuleNotFoundError):
         remove_custom_mirror,
         discard_mirrors,
         PLUGIN_VERSION_STR,
-        get_fastest_cdns,
         get_session_cdns,
         reset_session_cdns,
+        record_download_bandwidth,
+        get_all_time_bandwidth_stats,
         append_search_history,
         get_search_history,
         get_search_history_filepath,
         append_download_history,
-        get_download_history,
-        clear_download_history,
-        clear_all_history,
         cleanup_expired_history,
         get_pending_searches,
         add_pending_search,
         remove_pending_search,
-        clear_pending_searches,
+        flush_deferred_prefs,
         get_active_backend,
         set_active_backend,
         BACKENDS,
     )
-    from scraper import LibgenScraper, LibgenBook, get_scraper
+    from scraper import LibgenScraper, LibgenBook
 
 try:
     from calibre_plugins.libgen_store.csv_importer import CsvImportDialog
@@ -226,262 +207,10 @@ def deserialize_book(d):
     return b
 
 
-def sanitize_filename(name):
-    """Clean filename of illegal filesystem characters."""
-    return re.sub(r'[\\/*?:"<>|]', "", name).strip()[:100]
-
-class SizeTableWidgetItem(QTableWidgetItem):
-    def __lt__(self, other):
-        def _parse(s):
-            if not s or s == "-": return 0.0
-            s_upper = s.upper()
-            try:
-                val = float(''.join(c for c in s_upper if c.isdigit() or c == '.'))
-                if "KB" in s_upper: return val * 1024
-                if "MB" in s_upper: return val * 1024 * 1024
-                if "GB" in s_upper: return val * 1024 * 1024 * 1024
-                return val
-            except:
-                return 0.0
-        return _parse(self.text()) < _parse(other.text())
-
-
-class CheckableComboBox(QComboBox):
-    selection_changed = pyqtSignal(list)
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setModel(QStandardItemModel(self))
-        self.setEditable(True)
-        self.lineEdit().setReadOnly(True)
-        self.lineEdit().setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self.view().pressed.connect(self.handle_item_pressed)
-
-    def handle_item_pressed(self, index):
-        item = self.model().itemFromIndex(index)
-        if not item:
-            return
-        if item.text() == "Any":
-            for r in range(self.model().rowCount()):
-                it = self.model().item(r)
-                if it:
-                    it.setCheckState(Qt.CheckState.Checked if r == index.row() else Qt.CheckState.Unchecked)
-        else:
-            any_item = self.model().item(0)
-            if any_item and any_item.text() == "Any":
-                any_item.setCheckState(Qt.CheckState.Unchecked)
-            new_state = Qt.CheckState.Unchecked if item.checkState() == Qt.CheckState.Checked else Qt.CheckState.Checked
-            item.setCheckState(new_state)
-
-            has_checked = any(
-                self.model().item(r).checkState() == Qt.CheckState.Checked
-                for r in range(self.model().rowCount())
-                if self.model().item(r)
-            )
-            if not has_checked and any_item:
-                any_item.setCheckState(Qt.CheckState.Checked)
-
-        self.update_display_text()
-        self.selection_changed.emit(self.checked_items())
-
-    def add_checkable_items(self, items, checked_items=None):
-        self.model().clear()
-        checked_set = set(checked_items or ["Any"])
-        if not checked_set or "Any" in checked_set:
-            checked_set = {"Any"}
-        for text in items:
-            item = QStandardItem(text)
-            item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled)
-            is_chk = (text in checked_set)
-            item.setCheckState(Qt.CheckState.Checked if is_chk else Qt.CheckState.Unchecked)
-            self.model().appendRow(item)
-        self.update_display_text()
-
-    def checked_items(self):
-        checked = []
-        for r in range(self.model().rowCount()):
-            it = self.model().item(r)
-            if it and it.checkState() == Qt.CheckState.Checked:
-                checked.append(it.text())
-        if not checked:
-            checked = ["Any"]
-        return checked
-
-    LANG_CODE_MAP = {
-        "English": "EN",
-        "Spanish": "ES",
-        "French": "FR",
-        "German": "DE",
-        "Russian": "RU",
-        "Italian": "IT",
-        "Portuguese": "PT",
-        "Chinese": "ZH",
-        "Japanese": "JA",
-        "Any": "Any",
-    }
-
-    def update_display_text(self):
-        items = self.checked_items()
-        if "Any" in items or not items:
-            self.setEditText("Any")
-            self.setToolTip("Filter by languages (Click to check multiple)")
-        elif len(items) == 1:
-            code = self.LANG_CODE_MAP.get(items[0], items[0][:3].upper())
-            self.setEditText(code)
-            self.setToolTip(f"Language: {items[0]}")
-        else:
-            short_codes = [self.LANG_CODE_MAP.get(i, i[:3].upper()) for i in items]
-            self.setEditText(", ".join(short_codes))
-            self.setToolTip(f"Languages: {', '.join(items)}")
-
-    def hidePopup(self):
-        super().hidePopup()
-        self.update_display_text()
-
-
-
 try:
     from calibre_plugins.libgen_store.workers import SearchWorker, SearchQueueWorker, MirrorHealthWorker, CoverFetchWorker, LiveMirrorWorker, BulkDownloadWorker
 except ImportError:
     from workers import SearchWorker, SearchQueueWorker, MirrorHealthWorker, CoverFetchWorker, LiveMirrorWorker, BulkDownloadWorker
-
-
-class InWindowMessageBox(QFrame):
-    """Modal prompt drawn inside its parent, so the WM cannot put it behind the dialog."""
-
-    def __init__(self, parent):
-        super().__init__(parent)
-        self.setObjectName("in_window_modal")
-        self.setStyleSheet(
-            "QFrame#in_window_modal { background: rgba(12, 12, 12, 220); }"
-            "QFrame#in_window_modal_box { background: palette(window); border: 1px solid palette(mid);"
-            " border-radius: 8px; }"
-            "QLabel#modal_title { font-weight: 700; font-size: 13px; }"
-        )
-        layout = QVBoxLayout(self)
-        layout.addStretch(1)
-        box = QFrame(self)
-        box.setObjectName("in_window_modal_box")
-        box.setMaximumWidth(620)
-        box_layout = QVBoxLayout(box)
-        self.title_label = QLabel(box)
-        self.title_label.setObjectName("modal_title")
-        self.text_label = QLabel(box)
-        self.text_label.setWordWrap(True)
-        self.button_row = QHBoxLayout()
-        box_layout.addWidget(self.title_label)
-        box_layout.addWidget(self.text_label)
-        box_layout.addLayout(self.button_row)
-        layout.addWidget(box, alignment=Qt.AlignmentFlag.AlignHCenter)
-        layout.addStretch(1)
-        self.hide()
-
-    @classmethod
-    def _ask(cls, parent, title, text, buttons):
-        parent.completion_overlay = overlay = cls(parent)
-        overlay.title_label.setText(title)
-        overlay.text_label.setText(text)
-        result = [None]
-        loop = QEventLoop(parent)
-        for label, value in buttons:
-            btn = QPushButton(label, overlay)
-            btn.clicked.connect(lambda _checked=False, v=value: (result.__setitem__(0, v), loop.quit()))
-            overlay.button_row.addWidget(btn)
-        overlay.setGeometry(parent.rect())
-        overlay.raise_()
-        overlay.show()
-        loop.exec()
-        overlay.hide()
-        overlay.deleteLater()
-        parent.completion_overlay = None  # stale reference breaks resizeEvent after deferred delete
-        return result[0]
-
-    @classmethod
-    def information(cls, parent, title, text, *args, **kwargs):
-        return cls._ask(parent, title, text, [("OK", QMessageBox.StandardButton.Ok)])
-
-    @classmethod
-    def warning(cls, parent, title, text, *args, **kwargs):
-        return cls._ask(parent, title, text, [("OK", QMessageBox.StandardButton.Ok)])
-
-    @classmethod
-    def question(cls, parent, title, text, *args, **kwargs):
-        return cls._ask(parent, title, text, [
-            ("Yes", QMessageBox.StandardButton.Yes),
-            ("No", QMessageBox.StandardButton.No),
-        ])
-
-
-class HistorySettingsDialog(QDialog):
-    """Configuration dialog for search & download history limits and auto-retention."""
-
-    def __init__(self, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("History & Retention Settings")
-        self.setMinimumWidth(380)
-        layout = QVBoxLayout(self)
-
-        form = QFormLayout()
-        self.save_history_checkbox = QCheckBox("Save search query history and enable autocomplete", self)
-        self.save_history_checkbox.setChecked(bool(prefs.get("save_search_history", False)))
-        form.addRow("Search History:", self.save_history_checkbox)
-
-        self.max_search_spin = QSpinBox(self)
-        self.max_search_spin.setRange(5, 1000)
-        self.max_search_spin.setValue(int(prefs.get("max_search_history", 50)))
-        form.addRow("Max Search Queries:", self.max_search_spin)
-
-        self.max_dl_spin = QSpinBox(self)
-        self.max_dl_spin.setRange(5, 1000)
-        self.max_dl_spin.setValue(int(prefs.get("max_download_history", 50)))
-        form.addRow("Max Download History:", self.max_dl_spin)
-
-        self.retention_spin = QSpinBox(self)
-        self.retention_spin.setRange(0, 365)
-        self.retention_spin.setSuffix(" days")
-        self.retention_spin.setSpecialValueText("Never (Keep indefinitely)")
-        self.retention_spin.setValue(int(prefs.get("history_retention_days", 30)))
-        self.retention_spin.setToolTip("Auto-clears search queries and download logs older than X days. Set to 0 to disable.")
-        form.addRow("Clear History After:", self.retention_spin)
-
-        layout.addLayout(form)
-
-        btn_row = QHBoxLayout()
-        self.clear_all_btn = QPushButton("Clear All History", self)
-        self.clear_all_btn.clicked.connect(self.on_clear_all)
-        btn_row.addWidget(self.clear_all_btn)
-        btn_row.addStretch()
-
-        self.save_btn = QPushButton("Save", self)
-        self.save_btn.setStyleSheet(PRIMARY_BUTTON_STYLE)
-        self.save_btn.clicked.connect(self.on_save)
-        btn_row.addWidget(self.save_btn)
-
-        self.cancel_btn = QPushButton("Cancel", self)
-        self.cancel_btn.clicked.connect(self.reject)
-        btn_row.addWidget(self.cancel_btn)
-
-        layout.addLayout(btn_row)
-
-    def on_clear_all(self):
-        reply = QMessageBox.question(
-            self,
-            "Clear History",
-            "Are you sure you want to clear all search query and download history?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            clear_all_history("all")
-            QMessageBox.information(self, "History Cleared", "Search and download history have been cleared.")
-
-    def on_save(self):
-        prefs["save_search_history"] = self.save_history_checkbox.isChecked()
-        prefs["max_search_history"] = self.max_search_spin.value()
-        prefs["max_download_history"] = self.max_dl_spin.value()
-        prefs["history_retention_days"] = self.retention_spin.value()
-        cleanup_expired_history()
-        self.accept()
 
 
 class LibgenDialog(QDialog):
@@ -501,10 +230,18 @@ class LibgenDialog(QDialog):
         self.queue_manager.clear()
         self.mirror_health = {}
         self.session_cdn_speeds = {}
+        self._bw_session_bytes = 0
+        self._bw_session_seconds = 0.0
+        self._bw_run_start = None
+        self._bw_run_completed_bytes = 0
+        self._bw_run_done_indices = set()
+        self._bw_active_items = {}
+        self._bw_last_run_avg_kb = 0.0
         self.download_worker = None
         self.search_worker = None
         self.search_queue_worker = None
         self.health_worker = None
+        self._closing = False
         
         # Debounce timer for saving preferences
         self.save_timer = QTimer(self)
@@ -545,6 +282,13 @@ class LibgenDialog(QDialog):
         self.populate_mirrors_table()
         self.load_queue()
 
+        self._auto_resume_timer = QTimer(self)
+        self._auto_resume_timer.setSingleShot(True)
+        self._auto_resume_timer.setInterval(200)
+        self._auto_resume_timer.timeout.connect(self._auto_resume_queued)
+        if self.gui is not None and self._is_auto_download_enabled():
+            self._auto_resume_timer.start()
+
         # Popups (message boxes, sub-dialogs) can open behind their parent while
         # app-modal, leaving the UI looking frozen. Force them to the front.
         QApplication.instance().installEventFilter(self)
@@ -579,6 +323,62 @@ class LibgenDialog(QDialog):
         )
         self.side_neko_label.setVisible(self.show_cats)
         right_layout.addWidget(self.side_neko_label)
+
+        self.bandwidth_panel = QFrame(self)
+        self.bandwidth_panel.setObjectName("bandwidth_panel")
+        self.bandwidth_panel.setStyleSheet(
+            "QFrame#bandwidth_panel { background: palette(base); border: 1px solid palette(mid); "
+            "border-radius: 4px; }"
+            "QFrame#bw_divider { background: palette(mid); max-height: 1px; }"
+        )
+        bw_layout = QVBoxLayout(self.bandwidth_panel)
+        bw_layout.setContentsMargins(8, 8, 8, 8)
+        bw_layout.setSpacing(4)
+
+        bw_title = QLabel("Bandwidth", self.bandwidth_panel)
+        bw_title.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        bw_title.setStyleSheet(
+            "font-size: 10px; font-weight: 600; color: #888888; "
+            "text-transform: uppercase; letter-spacing: 0.5px;"
+        )
+        bw_layout.addWidget(bw_title)
+
+        self.bw_current_label = QLabel("0 KB/s", self.bandwidth_panel)
+        self.bw_current_label.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.bw_current_label.setStyleSheet(
+            "font-family: monospace; font-size: 20px; font-weight: 700; color: palette(text);"
+        )
+        bw_layout.addWidget(self.bw_current_label)
+
+        bw_div = QFrame(self.bandwidth_panel)
+        bw_div.setObjectName("bw_divider")
+        bw_div.setFixedHeight(1)
+        bw_layout.addWidget(bw_div)
+
+        bw_grid = QGridLayout()
+        bw_grid.setContentsMargins(0, 2, 0, 0)
+        bw_grid.setHorizontalSpacing(6)
+        bw_grid.setVerticalSpacing(2)
+
+        self.bw_download_label = QLabel("—", self.bandwidth_panel)
+        self.bw_session_label = QLabel("—", self.bandwidth_panel)
+        self.bw_alltime_label = QLabel("—", self.bandwidth_panel)
+        for row, (name, val_lbl) in enumerate([
+            ("Download", self.bw_download_label),
+            ("Session", self.bw_session_label),
+            ("All-time", self.bw_alltime_label),
+        ]):
+            key_lbl = QLabel(name, self.bandwidth_panel)
+            key_lbl.setStyleSheet("font-size: 11px; color: #888888;")
+            val_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            val_lbl.setStyleSheet("font-family: monospace; font-size: 11px; font-weight: 600; color: palette(text);")
+            bw_grid.addWidget(key_lbl, row, 0)
+            bw_grid.addWidget(val_lbl, row, 1)
+
+        bw_layout.addLayout(bw_grid)
+        right_layout.addWidget(self.bandwidth_panel)
+        self._refresh_bandwidth_panel()
+
         right_layout.addStretch()
         base_layout.addWidget(right_widget, stretch=1)
 
@@ -1022,15 +822,11 @@ class LibgenDialog(QDialog):
 
 
         q_row2 = QHBoxLayout()
-        self.fast_mode_checkbox = QCheckBox("⚡ Fast Mode", self)
-        self.fast_mode_checkbox.setToolTip("Fast Mode: 3s mirror probe, skips dead/troubled downloads immediately to Failed list")
-        self.fast_mode_checkbox.setChecked(bool(prefs.get("fast_mode", False)))
-        self.fast_mode_checkbox.stateChanged.connect(self.save_all_field_preferences)
-        q_row2.addWidget(self.fast_mode_checkbox)
-
-        self.auto_retry_checkbox = QCheckBox("Auto-retry until all downloaded", self)
-        self.auto_retry_checkbox.setChecked(False)
-        q_row2.addWidget(self.auto_retry_checkbox)
+        self.auto_download_checkbox = QCheckBox("Auto-download", self)
+        self.auto_download_checkbox.setToolTip("Automatically start downloading queued books when added or when reopening with pending items")
+        self.auto_download_checkbox.setChecked(bool(prefs.get("auto_download_queued", True)))
+        self.auto_download_checkbox.stateChanged.connect(self._on_auto_download_toggled)
+        q_row2.addWidget(self.auto_download_checkbox)
 
         q_row2.addWidget(QLabel("After:"))
         self.download_action_combo = QComboBox(self)
@@ -1639,11 +1435,19 @@ class LibgenDialog(QDialog):
                     self.toast.show_toast(f"⚡ Backend: {name}")
 
     # --- Search Handlers ---
+    def _search_running(self):
+        """True while any search worker runs; both start paths share this guard."""
+        for attr in ("search_worker", "search_queue_worker"):
+            w = getattr(self, attr, None)
+            if w and w.isRunning():
+                return True
+        return False
+
     def start_search(self):
         query = self.search_input.text().strip()
         if not query:
             return
-        if hasattr(self, "search_worker") and self.search_worker and self.search_worker.isRunning():
+        if self._search_running():
             self.status_label.setText("A search is already running. Stop it before starting another.")
             return
 
@@ -1817,7 +1621,7 @@ class LibgenDialog(QDialog):
         if not self.selected_books:
             return
 
-        if hasattr(self, "search_queue_worker") and self.search_queue_worker and self.search_queue_worker.isRunning():
+        if self._search_running():
             return
 
         self.start_queue_search_btn.setVisible(False)
@@ -1925,6 +1729,7 @@ class LibgenDialog(QDialog):
             self.search_mirror_label.setText(f"Added {added} live result(s): {title[:48]}")
 
     def on_search_queue_finished(self, all_results, matched_cnt, failed_cnt):
+        self.update_pending_combo()  # workers defer their pending-search writes
         self.start_queue_search_btn.setVisible(True)
         self.start_queue_search_btn.setEnabled(True)
         if hasattr(self, "pause_queue_search_btn"):
@@ -2129,7 +1934,50 @@ class LibgenDialog(QDialog):
         menu.exec(self.results_table.viewport().mapToGlobal(pos))
 
     # --- Queue Handlers ---
-    def queue_selected_results(self):
+    def _is_auto_download_enabled(self):
+        if hasattr(self, "auto_download_checkbox"):
+            return self.auto_download_checkbox.isChecked()
+        return bool(prefs.get("auto_download_queued", True))
+
+    def _on_auto_download_toggled(self, *args):
+        enabled = self._is_auto_download_enabled()
+        prefs["auto_download_queued"] = enabled
+        if enabled:
+            self._auto_resume_queued()
+
+    def _auto_resume_queued(self):
+        if hasattr(self, "download_worker") and self.download_worker and self.download_worker.isRunning():
+            return
+        if not self._is_auto_download_enabled():
+            return
+        pending = [idx for idx, q in enumerate(self.queue_manager) if q.get("status") == "Queued"]
+        if pending:
+            self.start_bulk_download(target_indices=pending)
+
+    def start_or_enqueue_download(self, target_indices=None):
+        if hasattr(self, "download_worker") and self.download_worker and self.download_worker.isRunning():
+            if target_indices:
+                self.download_worker.enqueue_indices(target_indices)
+                if not hasattr(self, "session_target_indices") or self.session_target_indices is None:
+                    self.session_target_indices = []
+                for idx in target_indices:
+                    if idx not in self.session_target_indices:
+                        self.session_target_indices.append(idx)
+                self.session_total = len(self.session_target_indices)
+                completed = getattr(self, "session_completed", 0)
+                remaining = max(0, self.session_total - completed)
+                self.status_label.setText(f"{completed}/{self.session_total} downloaded ({remaining} remaining)")
+                self.set_tab_text_for_widget(
+                    getattr(self, "tab_queue", None),
+                    f"Downloads ({remaining} left)" if remaining > 0 else f"Downloads ({len(self.queue_manager)})",
+                )
+                if hasattr(self, "bulk_progress_bar") and self.session_total > 0:
+                    self.bulk_progress_bar.setMaximum(self.session_total)
+                self.append_log(f"➕ Added {len(target_indices)} book(s) to active bulk download.")
+            return
+        self.start_bulk_download(target_indices=target_indices)
+
+    def queue_selected_results(self, _checked=False, auto_start=True):
         selected_rows = self.get_selected_result_rows()
         if not selected_rows:
             QMessageBox.information(self, "No Items Selected", "Please select one or more books in the results table.")
@@ -2165,21 +2013,39 @@ class LibgenDialog(QDialog):
         else:
             self.status_label.setText("Selected book(s) already in Queue.")
 
-        # Retain focus directly in the search input
-        self.search_input.setFocus()
-        self.search_input.selectAll()
-
-        return [
+        target_indices = [
             idx for idx, q in enumerate(self.queue_manager)
             if isinstance(q, dict) and "book" in q
             and getattr(q["book"], "detail_url", None) in queued_urls
         ]
 
+        if auto_start and self._is_auto_download_enabled():
+            pending_targets = [
+                idx for idx in target_indices
+                if self.queue_manager[idx].get("status") not in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)")
+            ]
+            if pending_targets:
+                self.start_or_enqueue_download(pending_targets)
+
+        # Retain focus directly in the search input
+        self.search_input.setFocus()
+        self.search_input.selectAll()
+
+        return target_indices
+
     def download_selected_now(self):
-        target_indices = self.queue_selected_results()
+        target_indices = self.queue_selected_results(auto_start=False)
+        # Already-finished rows are skipped by the worker; submitting them would
+        # finish with 0 items and report a false "all downloads failed".
+        target_indices = [
+            idx for idx in target_indices
+            if self.queue_manager[idx].get("status")
+            not in ("✓ Added to Library", "Downloaded", "✓ Downloaded (Pending Review)", "Downloaded (Not Imported)")
+        ]
         if not target_indices:
+            self.status_label.setText("Selected book(s) are already downloaded.")
             return
-        self.start_bulk_download(target_indices)
+        self.start_or_enqueue_download(target_indices)
 
     def save_queue(self, immediate=False):
         if immediate:
@@ -2472,17 +2338,29 @@ class LibgenDialog(QDialog):
         self.health_worker.start()
 
     def on_mirrors_discovered(self, live_mirrors):
+        # A remote page must never decide the download source silently: ask once.
         fallback_str = prefs.get("fallback_mirrors", "")
         fallbacks = [m.strip().rstrip("/") for m in fallback_str.split(",") if m.strip()]
-        added = False
-        for m in live_mirrors:
-            if m not in fallbacks:
-                fallbacks.append(m)
-                added = True
-        
-        if added:
-            prefs["fallback_mirrors"] = ", ".join(fallbacks)
-            self.populate_mirrors_table()
+        new_mirrors = [m for m in live_mirrors if m and m not in fallbacks]
+        if not new_mirrors:
+            return
+
+        listing = "\n".join(f"• {m}" for m in new_mirrors[:10])
+        reply = QMessageBox.question(
+            self,
+            "New Mirrors Found",
+            f"open-slum.org lists {len(new_mirrors)} mirror(s) you do not have:\n\n{listing}\n\n"
+            "Add them to your mirror list?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            self.append_log(f"Kept existing mirrors; ignored {len(new_mirrors)} mirror(s) from open-slum.org.")
+            return
+
+        prefs["fallback_mirrors"] = ", ".join(fallbacks + new_mirrors)
+        self.populate_mirrors_table()
+        self.append_log(f"Added {len(new_mirrors)} mirror(s) from open-slum.org.")
 
     def on_mirror_tested(self, url, is_ok, ms, kb_s, speed_str, msg):
         self.mirror_health[url] = (is_ok, ms, kb_s, speed_str, msg)
@@ -2712,6 +2590,11 @@ class LibgenDialog(QDialog):
 
     def retry_failed_downloads(self):
         """Finds all failed books in the queue and restarts bulk download with multi-mirror failover."""
+        if hasattr(self, 'download_worker') and self.download_worker and self.download_worker.isRunning():
+            # Mutating rows here would leave them "Queued" with nothing downloading.
+            QMessageBox.warning(self, "Download in Progress", "Please wait or stop the current download before retrying failed items.")
+            return
+
         failed_indices = []
         for idx, item in enumerate(self.queue_manager):
             status = item.get("status", "").lower()
@@ -2736,6 +2619,37 @@ class LibgenDialog(QDialog):
         self.append_log(f"🔄 Retrying {len(failed_indices)} failed book(s), cycling mirrors by best latency...")
         self.start_bulk_download(target_indices=failed_indices)
 
+    def _refresh_bandwidth_panel(self):
+        if not hasattr(self, "bw_current_label"):
+            return
+        active_bytes = sum(b for b, _ in self._bw_active_items.values())
+        current_kb = sum(sp for _, sp in self._bw_active_items.values())
+        run_bytes = self._bw_run_completed_bytes + active_bytes
+        run_elapsed = (
+            max(0.1, time.time() - self._bw_run_start)
+            if self._bw_run_start and run_bytes > 0
+            else 0.0
+        )
+
+        if self._bw_run_start:
+            dl_kb = (run_bytes / 1024.0) / run_elapsed if run_elapsed > 0 else 0.0
+        else:
+            dl_kb = self._bw_last_run_avg_kb
+
+        sess_bytes = self._bw_session_bytes + (run_bytes if self._bw_run_start else 0)
+        sess_elapsed = self._bw_session_seconds + (run_elapsed if self._bw_run_start else 0.0)
+        sess_kb = (sess_bytes / 1024.0) / sess_elapsed if sess_bytes > 0 and sess_elapsed > 0 else 0.0
+
+        all_bytes_saved, all_secs_saved = get_all_time_bandwidth_stats()
+        all_bytes = all_bytes_saved + (run_bytes if self._bw_run_start else 0)
+        all_elapsed = all_secs_saved + (run_elapsed if self._bw_run_start else 0.0)
+        all_kb = (all_bytes / 1024.0) / all_elapsed if all_bytes > 0 and all_elapsed > 0 else 0.0
+
+        self.bw_current_label.setText(format_bandwidth(current_kb) if current_kb > 0 else "0 KB/s")
+        self.bw_download_label.setText(format_bandwidth(dl_kb) if dl_kb > 0 else "—")
+        self.bw_session_label.setText(format_bandwidth(sess_kb) if sess_kb > 0 else "—")
+        self.bw_alltime_label.setText(format_bandwidth(all_kb) if all_kb > 0 else "—")
+
     # --- Bulk Download Handlers ---
     def start_bulk_download(self, target_indices=None):
         if hasattr(self, 'download_worker') and self.download_worker and self.download_worker.isRunning():
@@ -2757,6 +2671,13 @@ class LibgenDialog(QDialog):
         if not self.session_target_indices:
             QMessageBox.information(self, "Queue Empty", "No pending books in download queue.")
             return
+
+        self._bw_run_start = self.bulk_start_time
+        self._bw_run_completed_bytes = 0
+        self._bw_run_done_indices.clear()
+        self._bw_active_items.clear()
+        self._bw_last_run_avg_kb = 0.0
+        self._refresh_bandwidth_panel()
 
         self.session_total = len(self.session_target_indices)
         self.session_completed = 0
@@ -2786,14 +2707,6 @@ class LibgenDialog(QDialog):
             self.bulk_progress_bar.setValue(0)
             self.bulk_progress_bar.setFormat(f"Bulk Download: 0/{self.session_total} books (0%)")
 
-        do_auto_retry = False
-        if hasattr(self, 'auto_retry_checkbox'):
-            do_auto_retry = self.auto_retry_checkbox.isChecked()
-
-        do_fast_mode = False
-        if hasattr(self, 'fast_mode_checkbox'):
-            do_fast_mode = self.fast_mode_checkbox.isChecked()
-
         try:
             download_dir = self.ensure_download_directory()
         except Exception as e:
@@ -2803,6 +2716,7 @@ class LibgenDialog(QDialog):
             if hasattr(self, "pause_download_btn"):
                 self.pause_download_btn.setVisible(False)
             self.stop_download_btn.setVisible(False)
+            self._bw_run_start = None
             return
 
         action = self.download_action_combo.currentText().strip() if hasattr(self, "download_action_combo") else "Import to Calibre"
@@ -2817,11 +2731,8 @@ class LibgenDialog(QDialog):
             n_conc = int(prefs.get("concurrent_downloads", 1))
 
         self.download_worker = BulkDownloadWorker(
-            
             self.queue_manager,
             target_indices=self.session_target_indices,
-            auto_retry=do_auto_retry,
-            fast_mode=do_fast_mode,
             download_dir=download_dir,
             concurrent_files=n_conc,
             parent=self,
@@ -2897,16 +2808,35 @@ class LibgenDialog(QDialog):
             self.queue_manager[idx]["status"] = status_text
             status_item = QTableWidgetItem(status_text)
             st_lower = status_text.lower()
-            if "failed" in st_lower or "error" in st_lower or "skipped" in st_lower:
-                status_item.setForeground(QColor("#ef4444"))
-                self.toggle_activity_log(force_open=True)
+            is_terminal = False
+            if "failed" in st_lower or "error" in st_lower or "skipped" in st_lower or "stopped" in st_lower:
+                is_terminal = True
+                if "stopped" not in st_lower:
+                    status_item.setForeground(QColor("#ef4444"))
+                    self.toggle_activity_log(force_open=True)
+                self._bw_active_items.pop(idx, None)
             elif "downloaded" in st_lower or "added" in st_lower:
+                is_terminal = True
                 status_item.setForeground(QColor("#22c55e"))
                 self.queue_manager[idx]["download_timestamp"] = time.time()
                 bk = self.queue_manager[idx].get("book")
                 dest = dest_path or self.queue_manager[idx].get("dest_file", "")
                 if bk:
                     append_download_history(bk, dest)
+                prev = self._bw_active_items.pop(idx, None)
+                if self._bw_run_start and idx not in self._bw_run_done_indices:
+                    self._bw_run_done_indices.add(idx)
+                    item_bytes = 0
+                    if dest and os.path.exists(dest):
+                        try:
+                            item_bytes = os.path.getsize(dest)
+                        except Exception:
+                            item_bytes = 0
+                    if item_bytes <= 0 and prev:
+                        item_bytes = prev[0]
+                    self._bw_run_completed_bytes += max(0, int(item_bytes))
+            if is_terminal:
+                self._refresh_bandwidth_panel()
             self.queue_table.setItem(idx, 4, status_item)
             self._set_queue_item_progress(idx, self.queue_manager[idx].get("progress", 0), status_text)
             self._schedule_filter()
@@ -2935,6 +2865,8 @@ class LibgenDialog(QDialog):
                 self.set_tab_text_for_widget(getattr(self, "tab_queue", None), f"Downloads ({remaining} left)" if remaining > 0 else f"Downloads ({len(self.queue_manager)})")
 
     def on_item_progress(self, idx, bytes_read, total_bytes, speed_kb):
+        self._bw_active_items[idx] = (max(0, int(bytes_read or 0)), max(0.0, float(speed_kb or 0.0)))
+        self._refresh_bandwidth_panel()
         if total_bytes > 0:
             percent = int((bytes_read / total_bytes) * 100)
             read_mb = bytes_read / (1024 * 1024)
@@ -2950,15 +2882,15 @@ class LibgenDialog(QDialog):
                 self.queue_manager[idx]["progress"] = percent
                 self.queue_manager[idx]["speed"] = speed_kb
                 speed_str = f"{speed_kb/1024:.1f} MB/s" if speed_kb >= 1024 else f"{speed_kb:.0f} KB/s"
-                self.queue_table.setItem(idx, 5, QTableWidgetItem(speed_str + eta_str))
+                speed_icon = "⚡" if speed_kb >= 100 else ("🚀" if speed_kb >= 50 else "📥")
+                speed_cell = f"{speed_icon} {speed_str}{eta_str}"
+                self.queue_table.setItem(idx, 5, QTableWidgetItem(speed_cell))
                 self._set_queue_item_progress(
                     idx,
                     percent,
                     self.queue_manager[idx].get("status", "Downloading"),
                     custom_label=cell_label,
                 )
-                speed_icon = "⚡" if speed_kb >= 100 else ("🚀" if speed_kb >= 50 else "📥")
-                self.queue_table.setItem(idx, 5, QTableWidgetItem(f"{speed_icon} {speed_kb:.1f} KB/s"))
             
             if hasattr(self, "session_target_indices") and self.session_target_indices:
                 completed = sum(
@@ -2980,7 +2912,6 @@ class LibgenDialog(QDialog):
                 downloaded = sum(1 for q in self.queue_manager if q.get("status") in ["Downloaded", "✓ Downloaded (Pending Review)", "✓ Added to Library"])
                 remaining = max(0, len(self.queue_manager) - downloaded)
                 self.status_label.setText(f"📥 {downloaded}/{len(self.queue_manager)} downloaded ({remaining} remaining) • {read_mb:.1f}/{tot_mb:.1f} MB @ {speed_kb:.1f} KB/s{eta_str}")
-                self.set_tab_text_for_widget(getattr(self, "tab_queue", None), f"Downloads ({remaining} left)" if remaining > 0 else f"Downloads ({len(self.queue_manager)})")
                 self.set_tab_text_for_widget(getattr(self, "tab_queue", None), f"Downloads ({remaining} left)" if remaining > 0 else f"Downloads ({len(self.queue_manager)})")
 
     def import_books_to_library(self, file_paths):
@@ -3010,6 +2941,10 @@ class LibgenDialog(QDialog):
         return file_paths, ""
 
     def on_bulk_all_done(self, downloaded_items, fail_count, is_aborted):
+        flush_deferred_prefs()
+        if getattr(self, "_closing", False):
+            # Dialog is gone; a modal overlay here would run an invisible event loop.
+            return
         if hasattr(self, "pause_download_btn"):
             self.pause_download_btn.setVisible(False)
         self.stop_download_btn.setVisible(False)
@@ -3026,9 +2961,12 @@ class LibgenDialog(QDialog):
             self.clear_queue_btn.setEnabled(True)
 
         import time
+        elapsed_exact = 1.0
         elapsed = 1
         if hasattr(self, 'bulk_start_time') and self.bulk_start_time:
-            elapsed = max(1, int(time.time() - self.bulk_start_time))
+            raw_elapsed = max(0.001, time.time() - self.bulk_start_time)
+            elapsed_exact = raw_elapsed
+            elapsed = max(1, int(raw_elapsed))
 
         if elapsed >= 60:
             time_str = f"{elapsed // 60}m {elapsed % 60}s"
@@ -3051,6 +2989,17 @@ class LibgenDialog(QDialog):
                 except Exception:
                     pass
 
+        self._bw_active_items.clear()
+        self._bw_run_start = None
+        self._bw_run_completed_bytes = 0
+        self._bw_run_done_indices.clear()
+        if total_bytes > 0:
+            self._bw_last_run_avg_kb = (total_bytes / 1024.0) / elapsed_exact
+            self._bw_session_bytes += total_bytes
+            self._bw_session_seconds += elapsed_exact
+            record_download_bandwidth(total_bytes, elapsed_exact)
+        self._refresh_bandwidth_panel()
+
         # Format transferred data size
         if total_bytes >= 1024 * 1024 * 1024:
             size_str = f"{total_bytes / (1024**3):.2f} GB"
@@ -3062,14 +3011,8 @@ class LibgenDialog(QDialog):
             size_str = f"{total_bytes} B"
 
         # Calculate average transfer bandwidth
-        if total_bytes > 0 and elapsed > 0:
-            speed_b = total_bytes / elapsed
-            if speed_b >= 1024 * 1024:
-                speed_str = f"{speed_b / (1024**2):.2f} MB/s"
-            elif speed_b >= 1024:
-                speed_str = f"{speed_b / 1024:.1f} KB/s"
-            else:
-                speed_str = f"{speed_b:.0f} B/s"
+        if total_bytes > 0 and elapsed_exact > 0:
+            speed_str = format_bandwidth((total_bytes / 1024.0) / elapsed_exact)
         else:
             speed_str = "0 KB/s"
 
@@ -3120,6 +3063,20 @@ class LibgenDialog(QDialog):
             f"{cdn_summary}"
         )
 
+        try:
+            self._process_bulk_completion(
+                downloaded_items, fail_count, is_aborted, time_str, size_str, speed_str, summary_dialog_msg, stats_summary
+            )
+        finally:
+            if (
+                not is_aborted
+                and self._is_auto_download_enabled()
+                and hasattr(self, "_auto_resume_timer")
+                and any(q.get("status") == "Queued" for q in self.queue_manager)
+            ):
+                self._auto_resume_timer.start(50)
+
+    def _process_bulk_completion(self, downloaded_items, fail_count, is_aborted, time_str, size_str, speed_str, summary_dialog_msg, stats_summary):
         if not downloaded_items:
             if is_aborted:
                 self.status_label.setText(f"Aborted ({time_str}): 0 downloaded.")
@@ -3239,6 +3196,7 @@ class LibgenDialog(QDialog):
 
     def _do_save_all_field_preferences(self):
         """Actually persists the current values to disk."""
+        flush_deferred_prefs()  # apply worker-thread writes from the GUI thread
         if hasattr(self, "field_combo"):
             prefs["search_field"] = self.field_combo.currentText().strip()
         if hasattr(self, "category_combo"):
@@ -3255,8 +3213,8 @@ class LibgenDialog(QDialog):
             prefs["unique_results"] = self.unique_checkbox.isChecked()
         if hasattr(self, "history_checkbox"):
             prefs["save_search_history"] = self.history_checkbox.isChecked()
-        if hasattr(self, "fast_mode_checkbox"):
-            prefs["fast_mode"] = self.fast_mode_checkbox.isChecked()
+        if hasattr(self, "auto_download_checkbox"):
+            prefs["auto_download_queued"] = self.auto_download_checkbox.isChecked()
         if hasattr(self, "concurrency_spinbox"):
             prefs["concurrent_downloads"] = self.concurrency_spinbox.value()
         if hasattr(self, "download_action_combo"):
@@ -3298,13 +3256,16 @@ class LibgenDialog(QDialog):
 
     def done(self, result):
         # Esc/close exits via done(), not closeEvent()
+        self._closing = True
+        if hasattr(self, "_auto_resume_timer") and self._auto_resume_timer:
+            self._auto_resume_timer.stop()
         QApplication.instance().removeEventFilter(self)
         super().done(result)
 
     def closeEvent(self, event):
         QApplication.instance().removeEventFilter(self)
         # Stop all timers
-        for timer_name in ['save_timer', 'queue_save_timer', 'neko_timer', 'cover_anim_timer', 'version_click_timer']:
+        for timer_name in ['save_timer', 'queue_save_timer', 'neko_timer', 'cover_anim_timer', 'version_click_timer', '_auto_resume_timer']:
             t = getattr(self, timer_name, None)
             if t:
                 t.stop()
@@ -3326,7 +3287,9 @@ class LibgenDialog(QDialog):
                 event.ignore()
                 return
 
-        # Abort and wait all workers
+        # Abort and wait all workers. A worker stuck in a slow read can outlive the
+        # wait, so mark the dialog closing: its late signals must not open modals.
+        self._closing = True
         for worker_attr in ['search_worker', 'search_queue_worker', 
                             'cover_worker', 'health_worker', 
                             'live_mirror_worker', 'download_worker']:
