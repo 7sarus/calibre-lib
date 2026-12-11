@@ -53,6 +53,10 @@ jobs:
     steps:
       - name: Checkout Code
         uses: actions/checkout@v4
+        with:
+          # Full history so `git rev-list --count HEAD` stamps the real commit
+          # count into _BUILD_COMMIT instead of 1 (shallow clone).
+          fetch-depth: 0
 
       - name: Set up Python
         uses: actions/setup-python@v5
