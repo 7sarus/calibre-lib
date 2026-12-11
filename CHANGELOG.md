@@ -1,5 +1,15 @@
 # Changelog
 
+## v2.0.3
+
+[Full release notes](docs/releases/v2.0.3.md)
+
+### Improvements & fixes
+
+- **Restored the cover preview**, which v2.0.2 broke: the image fetch used a response form Calibre's browser does not support, so every book showed "No Cover Available".
+- Raised the cover timeouts so mirrors answering in 5–14 seconds still show their cover.
+- Added an offline regression test for the cover fetch (suite: 12/12).
+
 ## v2.0.2
 
 [Full release notes](docs/releases/v2.0.2.md)

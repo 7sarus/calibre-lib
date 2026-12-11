@@ -36,9 +36,9 @@ from qt.core import (
 )
 
 # Plugin Version definitions
-PLUGIN_VERSION = (2, 0, 2)
-_BASE_VERSION_STR = "v2.0.2"
-_BUILD_COMMIT = "202"
+PLUGIN_VERSION = (2, 0, 3)
+_BASE_VERSION_STR = "v2.0.3"
+_BUILD_COMMIT = "205"
 
 
 

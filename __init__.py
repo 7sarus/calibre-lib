@@ -15,7 +15,7 @@ class LibgenDownloaderPlugin(InterfaceActionBase):
     )
     supported_platforms = ["windows", "osx", "linux"]
     author = "7sarus"
-    version = (2, 0, 2)
+    version = (2, 0, 3)
     minimum_calibre_version = (5, 0, 0)
 
     actual_plugin = "calibre_plugins.libgen_store.ui:LibgenAction"

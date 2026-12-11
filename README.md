@@ -128,6 +128,8 @@ Join our community on Telegram: [**t.me/devvdump**](https://t.me/devvdump) for d
 
 ## Releases & Version History
 
+- **[v2.0.3](https://github.com/7sarus/calibre-lib/releases/tag/v2.0.3)**:
+  - Restored the cover preview broken in v2.0.2, and raised cover timeouts for slow mirrors.
 - **[v2.0.2](https://github.com/7sarus/calibre-lib/releases/tag/v2.0.2)**:
   - Fixed CSV lists without a status column importing zero books, and ISBNs missed when adjacent to a number.
   - Closing the window mid-download no longer leaves a background worker that can open an invisible prompt.
