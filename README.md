@@ -14,6 +14,12 @@ A Calibre plugin that adds a toolbar button (`Ctrl+Shift+L`) for searching, queu
   <em>LibGen Downloader v1.90b "Ducky" running fullscreen in Calibre 9.18 on Arch Linux.</em>
 </p>
 
+<p align="center">
+  <img src="images/screenshot-search.jpg" alt="LibGen Downloader v2.0.2 search results with cover preview" width="850">
+  <br>
+  <em>LibGen Downloader v2.0.2 searching "a princess of mars": five mirror results, cover preview, and the live bandwidth panel.</em>
+</p>
+
 ---
 
 ## Features
