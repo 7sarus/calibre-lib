@@ -78,7 +78,7 @@ HTML_CLASSIC_TABLE = """
 
 
 def test_imports():
-    print("[1/11] Testing module imports and dual-mode compatibility...")
+    print("[1/12] Testing module imports and dual-mode compatibility...")
     import ui
     import dialog
     import workers
@@ -90,7 +90,7 @@ def test_imports():
 
 
 def test_parsing_libgen_plus():
-    print("[2/11] Testing LibGen Plus (#tablelibgen) HTML parser...")
+    print("[2/12] Testing LibGen Plus (#tablelibgen) HTML parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_LIBGEN_PLUS, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -104,7 +104,7 @@ def test_parsing_libgen_plus():
 
 
 def test_parsing_comics_colspan():
-    print("[3/11] Testing Comics collapsed colspan=5 parser...")
+    print("[3/12] Testing Comics collapsed colspan=5 parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_COMICS_COLSPAN, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -117,7 +117,7 @@ def test_parsing_comics_colspan():
 
 
 def test_parsing_classic_table():
-    print("[4/11] Testing Classic LibGen (table.c) parser...")
+    print("[4/12] Testing Classic LibGen (table.c) parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_CLASSIC_TABLE, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -131,7 +131,7 @@ def test_parsing_classic_table():
 
 
 def test_deduplication_and_diagnostics():
-    print("[5/11] Testing book deduplication & diagnostic collector...")
+    print("[5/12] Testing book deduplication & diagnostic collector...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
 
     b1 = LibgenBook()
@@ -176,7 +176,7 @@ def test_deduplication_and_diagnostics():
 
 
 def test_ui_easter_egg_and_visibility():
-    print("[6/11] Testing UI easter egg gating and activity log visibility...")
+    print("[6/12] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
     global _QT_APP
     _QT_APP = QApplication.instance() or QApplication([])
@@ -211,7 +211,7 @@ def test_ui_easter_egg_and_visibility():
 
 
 def test_background_completion_popups():
-    print("[7/11] Testing background completion uses in-window overlay...")
+    print("[7/12] Testing background completion uses in-window overlay...")
     from qt.core import QApplication, QEvent, QMessageBox
     import dialog
 
@@ -275,7 +275,7 @@ def test_background_completion_popups():
 
 
 def test_overlay_cleanup():
-    print("[8/11] Testing in-window overlay cleanup before resize...")
+    print("[8/12] Testing in-window overlay cleanup before resize...")
     from qt.core import (QApplication, QEventLoop, QMessageBox, QPushButton,
                          QResizeEvent, QSize, QTimer)
     import dialog
@@ -304,7 +304,7 @@ def test_overlay_cleanup():
 
 
 def test_bandwidth_panel():
-    print("[9/11] Testing sidebar bandwidth panel...")
+    print("[9/12] Testing sidebar bandwidth panel...")
     import time
     import tempfile
     from qt.core import QApplication
@@ -371,7 +371,7 @@ def test_bandwidth_panel():
 
 
 def test_auto_download_queued():
-    print("[10/11] Testing auto-download toggle, enqueue pickup, and queue resume...")
+    print("[10/12] Testing auto-download toggle, enqueue pickup, and queue resume...")
     from qt.core import QApplication
     import dialog
     from workers import BulkDownloadWorker
@@ -481,7 +481,7 @@ def test_auto_download_queued():
 
 
 def test_csv_import_without_status():
-    print("[11/11] Testing CSV import without a status column...")
+    print("[11/12] Testing CSV import without a status column...")
     import tempfile
     from qt.core import QApplication
     import csv_importer
@@ -510,6 +510,70 @@ def test_csv_import_without_status():
     print("  ✓ Statusless CSV parses every row (was silently returning zero).")
 
 
+def test_cover_fetch_response_close():
+    print("[12/12] Testing cover fetch against a mechanize-style response...")
+    from qt.core import QApplication
+    import workers
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+
+    closed = []
+
+    class FakeResp:
+        # Calibre's browser returns mechanize wrappers: no __enter__/__exit__.
+        def __init__(self):
+            self._data = b"\xff\xd8\xff\xe0" + b"x" * 2000
+
+        def read(self, n=-1):
+            out, self._data = self._data[:n], self._data[n:]
+            return out
+
+        def close(self):
+            closed.append(True)
+
+    class FakeBrowser:
+        addheaders = []
+
+        def open(self, url, timeout=None):
+            return FakeResp()
+
+    class FakeScraper:
+        USER_AGENT = "test-agent"
+
+        def __init__(self, timeout=5):
+            pass
+
+        def _get_browser(self):
+            return FakeBrowser()
+
+        def resolve_details(self, url, timeout=None):
+            return None, "https://libgen.li/covers/1/" + "a" * 32 + ".jpg"
+
+        def get_fallback_detail_urls(self, url):
+            return [url]
+
+    book = LibgenBook()
+    book.title = "Cover Test"
+    book.detail_url = "https://libgen.li/ads.php?md5=" + "a" * 32
+    book.cover_url = ""
+
+    original = workers.LibgenScraper
+    result = {}
+    workers.LibgenScraper = FakeScraper
+    try:
+        w = workers.CoverFetchWorker(book)
+        w.cover_fetched.connect(lambda data, url: result.update(bytes=len(data)))
+        w.cover_failed.connect(lambda url: result.update(failed=True))
+        w.run()
+    finally:
+        workers.LibgenScraper = original
+
+    assert result.get("bytes"), f"cover fetch must not fail on a context-manager-less response: {result}"
+    assert closed, "cover response was not closed"
+    print("  ✓ Cover bytes fetched and the response closed without using `with`.")
+
+
 def main():
     print("====================================================================")
     print("  LibGen Downloader Offline Unit & Regression Test Suite")
@@ -526,8 +590,9 @@ def main():
         test_bandwidth_panel()
         test_auto_download_queued()
         test_csv_import_without_status()
+        test_cover_fetch_response_close()
         print("\n====================================================================")
-        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (11/11)")
+        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (12/12)")
         print("====================================================================")
         return 0
     except AssertionError as e:

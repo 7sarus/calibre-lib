@@ -354,7 +354,7 @@ class CoverFetchWorker(QThread):
             if not cover_url and self.detail_url:
                 if self._is_aborted:
                     return
-                _, cover_url = scraper.resolve_details(self.detail_url, timeout=4)
+                _, cover_url = scraper.resolve_details(self.detail_url, timeout=8)
 
                 if not cover_url:
                     fallbacks = scraper.get_fallback_detail_urls(self.detail_url)
@@ -363,7 +363,7 @@ class CoverFetchWorker(QThread):
                             return
                         if fb == self.detail_url:
                             continue
-                        _, cover_url = scraper.resolve_details(fb, timeout=3)
+                        _, cover_url = scraper.resolve_details(fb, timeout=6)
                         if cover_url:
                             break
 
@@ -392,8 +392,15 @@ class CoverFetchWorker(QThread):
                     u_parsed = urlparse(u)
                     referer = f"{u_parsed.scheme}://{u_parsed.netloc}/"
                     b.addheaders = [("User-Agent", scraper.USER_AGENT), ("Referer", referer)]
-                    with b.open(u, timeout=4) as resp:
+                    # mechanize's response wrapper has no __enter__/__exit__, so no `with`.
+                    resp = b.open(u, timeout=8)
+                    try:
                         chunk = resp.read(10 * 1024 * 1024 + 1)
+                    finally:
+                        try:
+                            resp.close()
+                        except Exception:
+                            pass
                     if len(chunk) > 10 * 1024 * 1024:
                         continue
                     if chunk and len(chunk) > 300 and not chunk.startswith(b"<!DOCTYPE") and not chunk.startswith(b"<html"):
