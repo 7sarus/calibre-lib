@@ -128,6 +128,11 @@ Join our community on Telegram: [**t.me/devvdump**](https://t.me/devvdump) for d
 
 ## Releases & Version History
 
+- **[v2.0.2](https://github.com/7sarus/calibre-lib/releases/tag/v2.0.2)**:
+  - Fixed CSV lists without a status column importing zero books, and ISBNs missed when adjacent to a number.
+  - Closing the window mid-download no longer leaves a background worker that can open an invisible prompt.
+  - Retry Failed, Download Selected, and mirror discovery now behave correctly while a download runs.
+  - Failed downloads report the real error; large CSV imports stay responsive.
 - **[v2.0.1](https://github.com/7sarus/calibre-lib/releases/tag/v2.0.1)**:
   - Fixed a resize crash after an in-window completion prompt closed.
 - **[v2.0 "Negasonic Teenage Warhead"](https://github.com/7sarus/calibre-lib/releases/tag/v2.0)**:

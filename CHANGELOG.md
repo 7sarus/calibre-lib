@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v2.0.2
+
+[Full release notes](docs/releases/v2.0.2.md)
 
 ### Improvements & fixes
 
