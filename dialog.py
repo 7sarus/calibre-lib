@@ -468,6 +468,7 @@ class LibgenDialog(QDialog):
             saved_langs = [single] if single else ["English"]
         self.lang_combo.add_checkable_items(SUPPORTED_LANGUAGES, saved_langs)
         self.lang_combo.selection_changed.connect(self.save_all_field_preferences)
+        self.lang_combo.selection_changed.connect(lambda _: self.filter_results_table())
         adv_row1.addWidget(self.lang_combo)
 
         self.field_label = QLabel("Field:")
@@ -1790,13 +1791,22 @@ class LibgenDialog(QDialog):
         if not hasattr(self, "results_table") or not hasattr(self, "format_combo"):
             return
         selected_fmt = self.format_combo.currentText().strip().upper()
+        pref_langs = []
+        if hasattr(self, "lang_combo") and hasattr(self.lang_combo, "checked_items"):
+            pref_langs = [l.strip().lower() for l in self.lang_combo.checked_items() if l.strip()]
+        has_lang_filter = bool(pref_langs) and ("any" not in pref_langs)
         for row in range(self.results_table.rowCount()):
-            if selected_fmt == "ANY" or not selected_fmt:
-                self.results_table.setRowHidden(row, False)
-            else:
+            fmt_hide = False
+            if selected_fmt and selected_fmt != "ANY":
                 item = self.results_table.item(row, 4)
                 row_fmt = item.text().strip().upper() if item else ""
-                self.results_table.setRowHidden(row, row_fmt != selected_fmt)
+                fmt_hide = row_fmt != selected_fmt
+            lang_hide = False
+            if has_lang_filter:
+                lang_item = self.results_table.item(row, 3)
+                row_lang = lang_item.text().strip().lower() if lang_item else ""
+                lang_hide = not row_lang or not any(l in row_lang for l in pref_langs)
+            self.results_table.setRowHidden(row, fmt_hide or lang_hide)
 
     def select_all_results(self):
         self.results_table.selectAll()

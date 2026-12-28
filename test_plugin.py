@@ -383,6 +383,11 @@ def test_auto_download_queued():
     dialog.prefs["auto_download_queued"] = True
     try:
         dlg = dialog.LibgenDialog(gui=None)
+        # Keep the fixture immune to whatever language/format the local user saved.
+        dlg.lang_combo.add_checkable_items(config.SUPPORTED_LANGUAGES, ["Any"])
+        dlg.format_combo.blockSignals(True)
+        dlg.format_combo.setCurrentText("Any")
+        dlg.format_combo.blockSignals(False)
         assert not hasattr(dlg, "fast_mode_checkbox"), "fast_mode_checkbox should be removed"
         assert not hasattr(dlg, "auto_retry_checkbox"), "auto_retry_checkbox should be removed"
         started_calls = []
@@ -574,6 +579,74 @@ def test_cover_fetch_response_close():
     print("  ✓ Cover bytes fetched and the response closed without using `with`.")
 
 
+def test_language_filter_and_pagination():
+    print("[13/13] Testing language filter excludes blanks/mismatches and paginates...")
+    from contextlib import contextmanager
+    import dialog
+    from qt.core import QApplication
+
+    global _QT_APP
+    _QT_APP = QApplication.instance() or QApplication([])
+
+    def _page_html(rows):
+        trs = "".join(
+            f"<tr><td>{t}</td><td>Rachel Amphlett</td><td>Pub</td><td>2020</td>"
+            f"<td>{lang}</td><td>200</td><td>1 MB</td><td>EPUB</td>"
+            f"<td><a href='/ads.php?md5={md5}'>Get</a></td></tr>"
+            for t, lang, md5 in rows
+        )
+        return f"<table id='tablelibgen'><tbody>{trs}</tbody></table>".encode("utf-8")
+
+    # Page 1: 25 English/Spanish/blank rows; Page 2: 1 Portuguese row
+    page1_rows = [(f"Book {i}", "Spanish" if i == 0 else ("" if i == 1 else "English"), f"{i:032x}") for i in range(25)]
+    page2_rows = [("Livro PT", "Portuguese", f"{99:032x}")]
+    requested = []
+
+    class FakeResp:
+        def __init__(self, data):
+            self._data = data
+        def read(self, n=-1):
+            out, self._data = self._data[:n], self._data[n:]
+            return out
+        def close(self):
+            pass
+
+    class FakeScraper(LibgenScraper):
+        def _get_browser(self):
+            return object()
+        @contextmanager
+        def _open_url(self, b, url, timeout=None):
+            requested.append(url)
+            yield FakeResp(_page_html(page2_rows if "page=2" in url else page1_rows))
+
+    s = FakeScraper(mirrors=["https://libgen.li"])
+    # Finds PT on page 2 even in Prioritize mode
+    pt = s.search("Rachel Amphlett", preferred_language=["Portuguese"], filter_mode="Prioritize", max_results=5, auto_field_fallback=False)
+    assert [b.language for b in pt] == ["Portuguese"], f"Expected only Portuguese, got {[(b.title, b.language) for b in pt]}"
+    assert any("page=2" in u for u in requested), f"Expected pagination to page 2, got {requested}"
+
+    # Zero matches must return [] instead of falling back to English/Spanish
+    de = s.search("Rachel Amphlett", preferred_language=["German"], filter_mode="Prioritize", max_results=5, auto_field_fallback=False)
+    assert de == [], f"Expected 0 German matches, got {[(b.title, b.language) for b in de]}"
+
+    # Table filter hides mismatched and blank language rows immediately
+    dlg = dialog.LibgenDialog(gui=None)
+    b_en = LibgenBook(); b_en.title = "EN"; b_en.language = "English"; b_en.extension = "EPUB"
+    b_pt = LibgenBook(); b_pt.title = "PT"; b_pt.language = "Portuguese"; b_pt.extension = "EPUB"
+    b_blank = LibgenBook(); b_blank.title = "Blank"; b_blank.language = ""; b_blank.extension = "EPUB"
+    dlg.search_results = [b_en, b_pt, b_blank]
+    dlg.populate_results_table()
+    dlg.lang_combo.add_checkable_items(config.SUPPORTED_LANGUAGES, ["Portuguese"])
+    dlg.filter_results_table()
+    hidden_by_title = {
+        dlg.results_table.item(r, 0).text(): dlg.results_table.isRowHidden(r)
+        for r in range(dlg.results_table.rowCount())
+    }
+    assert hidden_by_title == {"EN": True, "PT": False, "Blank": True}, f"Unexpected hidden map: {hidden_by_title}"
+    dlg.close()
+    print("  ✓ Language filter paginates, excludes blanks/mismatches, and filters table rows.")
+
+
 def main():
     print("====================================================================")
     print("  LibGen Downloader Offline Unit & Regression Test Suite")
@@ -591,8 +664,9 @@ def main():
         test_auto_download_queued()
         test_csv_import_without_status()
         test_cover_fetch_response_close()
+        test_language_filter_and_pagination()
         print("\n====================================================================")
-        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (12/12)")
+        print("  ✓ ALL OFFLINE TESTS PASSED CLEANLY (13/13)")
         print("====================================================================")
         return 0
     except AssertionError as e:

@@ -223,7 +223,7 @@ class LibgenScraper:
                 return True
             lang = (b.language or "").lower()
             if not lang:
-                return True  # unknown language is not a mismatch (same rule as _filter_and_rank)
+                return False
             return any(l in lang for l in pref_langs)
 
         pref_fmt = (preferred_format or "").strip().upper()
@@ -253,11 +253,15 @@ class LibgenScraper:
         modern_field_param = f"&columns%5B%5D={search_field}" if search_field else ""
         modern_topic_param = f"&topics%5B%5D={category}" if category else "&topics%5B%5D=l&topics%5B%5D=f"
 
-        def _build_search_url(mirror):
+        def _build_search_url(mirror, page=1):
             is_classic = any(h in mirror.lower() for h in ["libgen.is", "libgen.rs", "libgen.st"])
+            page_param = f"&page={page}" if page > 1 else ""
             if is_classic:
-                return f"{mirror}/search.php?req={encoded_query}&column={classic_col}&res={fetch_count}"
-            return f"{mirror}/index.php?req={encoded_query}{modern_field_param}{modern_topic_param}&res={fetch_count}"
+                return f"{mirror}/search.php?req={encoded_query}&column={classic_col}&res={fetch_count}{page_param}"
+            return f"{mirror}/index.php?req={encoded_query}{modern_field_param}{modern_topic_param}&res={fetch_count}{page_param}"
+
+        def _book_page_key(b):
+            return b.md5 or b.detail_url or ((b.title or "").lower(), (b.author or "").lower(), (b.extension or "").lower())
 
         def _search_mirror(mirror):
             if found_event.is_set() or (abort_check and abort_check()):
@@ -270,19 +274,43 @@ class LibgenScraper:
                     b.addheaders = [("User-Agent", self.USER_AGENT)]
                 except AttributeError:
                     pass
-                search_url = _build_search_url(mirror)
-
-                with self._open_url(b, search_url, timeout=self.timeout) as resp:
+                # libgen.li ignores res= and caps each page at 25 rows; scan a few pages when filtering.
+                max_pages = 5 if has_any_filter else 1
+                mirror_books = []
+                seen_keys = set()
+                matched_count = 0
+                for page in range(1, max_pages + 1):
                     if found_event.is_set() or (abort_check and abort_check()):
-                        return None, mirror
-                    content = _read_capped(resp, _MAX_HTML_BYTES)
-                
-                soup = content if isinstance(content, BeautifulSoup) else BeautifulSoup(content, HTML_PARSER)
-                result = self._parse_search_page(soup, mirror)
+                        break
+                    search_url = _build_search_url(mirror, page=page)
+                    with self._open_url(b, search_url, timeout=self.timeout) as resp:
+                        if found_event.is_set() or (abort_check and abort_check()):
+                            break
+                        content = _read_capped(resp, _MAX_HTML_BYTES)
 
-                if result:
+                    soup = content if isinstance(content, BeautifulSoup) else BeautifulSoup(content, HTML_PARSER)
+                    page_books = self._parse_search_page(soup, mirror)
+                    if not page_books:
+                        break
+                    new_books = []
+                    for bk in page_books:
+                        key = _book_page_key(bk)
+                        if key not in seen_keys:
+                            seen_keys.add(key)
+                            new_books.append(bk)
+                    if not new_books:
+                        break
+                    mirror_books.extend(new_books)
+                    if has_any_filter:
+                        matched_count += sum(1 for bk in new_books if book_matches_filters(bk))
+                        if matched_count >= max_results:
+                            break
+                    if len(page_books) < 25:
+                        break
+
+                if mirror_books:
                     self._mirror_cooldowns.pop(mirror, None)  # Reset on success
-                    return result, mirror
+                    return mirror_books, mirror
             except Exception as e:
                 self._record_failure(mirror)
             return None, mirror
@@ -377,7 +405,7 @@ class LibgenScraper:
         if not books and collected_books:
             if has_any_filter and last_matching_books:
                 books = last_matching_books[:max_results]
-            elif filter_mode != "Strict":
+            elif not has_any_filter and filter_mode != "Strict":
                 books = last_ranked_books[:max_results]
 
         # If targeted field query (e.g. Series 's', Title 't') returned 0 language matches, cascade to All Fields
@@ -614,7 +642,7 @@ class LibgenScraper:
                 return True
             book_lang = (book.language or "").lower()
             if not book_lang:
-                return True
+                return False
             return any(l in book_lang for l in pref_langs)
 
         pref_fmt = (preferred_format or "").strip().upper()
