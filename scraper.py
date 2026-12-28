@@ -45,9 +45,32 @@ _RE_NONWORD = re.compile(r'[\W_]+')
 _RE_BRACKETS = re.compile(r'\[.*?\]|\(.*?\)')
 _RE_MD5 = re.compile(r'(?i)(?:md5=|[/\\])([a-f0-9]{32})\b')
 _RE_WORD = re.compile(r'\w+')
+_SEARCH_FILTER_RE = re.compile(r'(?<!\S)(lang|ext):(\S+)', re.IGNORECASE)
+_LANGUAGE_ALIASES = {"pt": "portuguese", "por": "portuguese"}
 _RE_MIRROR = re.compile(r"^https?://(?:(?:www\.)?libgen\.[a-z]{2,})(?::\d+)?/?$", re.IGNORECASE)
 
 _MAX_HTML_BYTES = 8 * 1024 * 1024
+
+
+def _parse_search_query(query):
+    languages = []
+    formats = []
+
+    def remove_filter(match):
+        value = match.group(2).strip()
+        if match.group(1).lower() == "lang":
+            languages.extend(part for part in value.split(",") if part)
+        else:
+            formats.append(value.lstrip(".").upper())
+        return ""
+
+    clean_query = _SEARCH_FILTER_RE.sub(remove_filter, query or "").strip()
+    return clean_query, languages, formats
+
+
+def normalize_language(value):
+    value = str(value or "").strip().lower()
+    return _LANGUAGE_ALIASES.get(value, value)
 
 
 def _read_capped(resp, limit):
@@ -190,6 +213,14 @@ class LibgenScraper:
         Includes automatic cascade fallback to 'All Fields' if a specific field yields no results.
         """
 
+        query, query_languages, query_formats = _parse_search_query(query)
+        if (query_languages or query_formats) and not query:
+            return []
+        # Explicit query qualifiers override the corresponding dropdown for this search.
+        if query_languages:
+            preferred_language = query_languages
+        if query_formats:
+            preferred_format = query_formats[-1]
         encoded_query = quote_plus(query.strip())
 
         # Determine mirror order: selected mirror first (if valid), followed by remaining mirrors
@@ -213,15 +244,15 @@ class LibgenScraper:
         found_event = threading.Event()
 
         if isinstance(preferred_language, (list, tuple, set)):
-            pref_langs = [str(l).strip().lower() for l in preferred_language if str(l).strip()]
+            pref_langs = [normalize_language(l) for l in preferred_language if str(l).strip()]
         else:
-            pref_langs = [l.strip().lower() for l in (preferred_language or "").split(",") if l.strip()]
+            pref_langs = [normalize_language(l) for l in (preferred_language or "").split(",") if l.strip()]
         has_lang_filter = bool(pref_langs) and ("any" not in pref_langs)
 
         def book_matches_lang(b):
             if not has_lang_filter:
                 return True
-            lang = (b.language or "").lower()
+            lang = normalize_language(b.language)
             if not lang:
                 return False
             return any(l in lang for l in pref_langs)
@@ -274,11 +305,11 @@ class LibgenScraper:
                     b.addheaders = [("User-Agent", self.USER_AGENT)]
                 except AttributeError:
                     pass
-                # libgen.li ignores res= and caps each page at 25 rows; scan a few pages when filtering.
-                max_pages = 5 if has_any_filter else 1
                 mirror_books = []
                 seen_keys = set()
                 matched_count = 0
+                # shortcut: cap filtered scans at 10 pages, raise when mirrors expose totals or users need deeper searches.
+                max_pages = 10 if has_any_filter else 1
                 for page in range(1, max_pages + 1):
                     if found_event.is_set() or (abort_check and abort_check()):
                         break
@@ -305,7 +336,7 @@ class LibgenScraper:
                         matched_count += sum(1 for bk in new_books if book_matches_filters(bk))
                         if matched_count >= max_results:
                             break
-                    if len(page_books) < 25:
+                    if not has_any_filter or len(page_books) < 25:
                         break
 
                 if mirror_books:
@@ -631,16 +662,16 @@ class LibgenScraper:
         - Prioritize mode: Surfaces matching results and query relevance to the top.
         """
         if isinstance(preferred_language, (list, tuple, set)):
-            pref_langs = [str(l).strip().lower() for l in preferred_language if str(l).strip()]
+            pref_langs = [normalize_language(l) for l in preferred_language if str(l).strip()]
         else:
-            pref_langs = [l.strip().lower() for l in (preferred_language or "").split(",") if l.strip()]
+            pref_langs = [normalize_language(l) for l in (preferred_language or "").split(",") if l.strip()]
 
         has_lang_filter = bool(pref_langs) and ("any" not in pref_langs)
 
         def matches_language(book):
             if not has_lang_filter:
                 return True
-            book_lang = (book.language or "").lower()
+            book_lang = normalize_language(book.language)
             if not book_lang:
                 return False
             return any(l in book_lang for l in pref_langs)

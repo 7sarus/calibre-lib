@@ -78,7 +78,7 @@ HTML_CLASSIC_TABLE = """
 
 
 def test_imports():
-    print("[1/12] Testing module imports and dual-mode compatibility...")
+    print("[1/13] Testing module imports and dual-mode compatibility...")
     import ui
     import dialog
     import workers
@@ -90,7 +90,7 @@ def test_imports():
 
 
 def test_parsing_libgen_plus():
-    print("[2/12] Testing LibGen Plus (#tablelibgen) HTML parser...")
+    print("[2/13] Testing LibGen Plus (#tablelibgen) HTML parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_LIBGEN_PLUS, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -104,7 +104,7 @@ def test_parsing_libgen_plus():
 
 
 def test_parsing_comics_colspan():
-    print("[3/12] Testing Comics collapsed colspan=5 parser...")
+    print("[3/13] Testing Comics collapsed colspan=5 parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_COMICS_COLSPAN, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -117,7 +117,7 @@ def test_parsing_comics_colspan():
 
 
 def test_parsing_classic_table():
-    print("[4/12] Testing Classic LibGen (table.c) parser...")
+    print("[4/13] Testing Classic LibGen (table.c) parser...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
     soup = BeautifulSoup(HTML_CLASSIC_TABLE, HTML_PARSER)
     books = scraper._parse_search_page(soup, "https://libgen.li")
@@ -131,7 +131,7 @@ def test_parsing_classic_table():
 
 
 def test_deduplication_and_diagnostics():
-    print("[5/12] Testing book deduplication & diagnostic collector...")
+    print("[5/13] Testing book deduplication & diagnostic collector...")
     scraper = LibgenScraper(mirrors=["https://libgen.li"])
 
     b1 = LibgenBook()
@@ -176,7 +176,7 @@ def test_deduplication_and_diagnostics():
 
 
 def test_ui_easter_egg_and_visibility():
-    print("[6/12] Testing UI easter egg gating and activity log visibility...")
+    print("[6/13] Testing UI easter egg gating and activity log visibility...")
     from qt.core import QApplication, Qt, QMouseEvent, QPointF, QEvent
     global _QT_APP
     _QT_APP = QApplication.instance() or QApplication([])
@@ -211,7 +211,7 @@ def test_ui_easter_egg_and_visibility():
 
 
 def test_background_completion_popups():
-    print("[7/12] Testing background completion uses in-window overlay...")
+    print("[7/13] Testing background completion uses in-window overlay...")
     from qt.core import QApplication, QEvent, QMessageBox
     import dialog
 
@@ -275,7 +275,7 @@ def test_background_completion_popups():
 
 
 def test_overlay_cleanup():
-    print("[8/12] Testing in-window overlay cleanup before resize...")
+    print("[8/13] Testing in-window overlay cleanup before resize...")
     from qt.core import (QApplication, QEventLoop, QMessageBox, QPushButton,
                          QResizeEvent, QSize, QTimer)
     import dialog
@@ -304,7 +304,7 @@ def test_overlay_cleanup():
 
 
 def test_bandwidth_panel():
-    print("[9/12] Testing sidebar bandwidth panel...")
+    print("[9/13] Testing sidebar bandwidth panel...")
     import time
     import tempfile
     from qt.core import QApplication
@@ -371,7 +371,7 @@ def test_bandwidth_panel():
 
 
 def test_auto_download_queued():
-    print("[10/12] Testing auto-download toggle, enqueue pickup, and queue resume...")
+    print("[10/13] Testing auto-download toggle, enqueue pickup, and queue resume...")
     from qt.core import QApplication
     import dialog
     from workers import BulkDownloadWorker
@@ -486,7 +486,7 @@ def test_auto_download_queued():
 
 
 def test_csv_import_without_status():
-    print("[11/12] Testing CSV import without a status column...")
+    print("[11/13] Testing CSV import without a status column...")
     import tempfile
     from qt.core import QApplication
     import csv_importer
@@ -516,7 +516,7 @@ def test_csv_import_without_status():
 
 
 def test_cover_fetch_response_close():
-    print("[12/12] Testing cover fetch against a mechanize-style response...")
+    print("[12/13] Testing cover fetch against a mechanize-style response...")
     from qt.core import QApplication
     import workers
 
@@ -580,7 +580,7 @@ def test_cover_fetch_response_close():
 
 
 def test_language_filter_and_pagination():
-    print("[13/13] Testing language filter excludes blanks/mismatches and paginates...")
+    print("[13/13] Testing language aliases, inline operators, and pagination...")
     from contextlib import contextmanager
     import dialog
     from qt.core import QApplication
@@ -600,6 +600,11 @@ def test_language_filter_and_pagination():
     # Page 1: 25 English/Spanish/blank rows; Page 2: 1 Portuguese row
     page1_rows = [(f"Book {i}", "Spanish" if i == 0 else ("" if i == 1 else "English"), f"{i:032x}") for i in range(25)]
     page2_rows = [("Livro PT", "Portuguese", f"{99:032x}")]
+    middle_pages = {
+        page: [(f"Book {page}-{i}", "English", f"{page * 100 + i:032x}") for i in range(25)]
+        for page in range(2, 6)
+    }
+    page6_rows = [("Livro PT 6", "Portuguese", f"{600:032x}")]
     requested = []
 
     class FakeResp:
@@ -617,7 +622,14 @@ def test_language_filter_and_pagination():
         @contextmanager
         def _open_url(self, b, url, timeout=None):
             requested.append(url)
-            yield FakeResp(_page_html(page2_rows if "page=2" in url else page1_rows))
+            page = int(url.split("page=", 1)[1].split("&", 1)[0]) if "page=" in url else 1
+            if "req=Haruki+Murakami" in url:
+                rows = page6_rows if page == 6 else middle_pages.get(page, page1_rows)
+            elif "req=NoMatch" in url:
+                rows = [(f"No match {page}-{i}", "English", f"{page * 1000 + i:032x}") for i in range(25)]
+            else:
+                rows = page2_rows if page == 2 else page1_rows
+            yield FakeResp(_page_html(rows))
 
     s = FakeScraper(mirrors=["https://libgen.li"])
     # Finds PT on page 2 even in Prioritize mode
@@ -625,9 +637,43 @@ def test_language_filter_and_pagination():
     assert [b.language for b in pt] == ["Portuguese"], f"Expected only Portuguese, got {[(b.title, b.language) for b in pt]}"
     assert any("page=2" in u for u in requested), f"Expected pagination to page 2, got {requested}"
 
+    pt_code = s.search("Rachel Amphlett", preferred_language=["PT"], preferred_format="EPUB", filter_mode="Strict", max_results=5, auto_field_fallback=False)
+    assert [(b.language, b.extension) for b in pt_code] == [("Portuguese", "EPUB")], (
+        f"Expected PT to match Portuguese, got {[(b.language, b.extension) for b in pt_code]}"
+    )
+
     # Zero matches must return [] instead of falling back to English/Spanish
     de = s.search("Rachel Amphlett", preferred_language=["German"], filter_mode="Prioritize", max_results=5, auto_field_fallback=False)
     assert de == [], f"Expected 0 German matches, got {[(b.title, b.language) for b in de]}"
+
+    requested.clear()
+    inline = s.search(
+        "Haruki Murakami lang:por ext:epub",
+        preferred_language=["Any"],
+        preferred_format="Any",
+        filter_mode="Prioritize",
+        max_results=5,
+        auto_field_fallback=False,
+    )
+    inline_urls = [url for url in requested if "req=Haruki+Murakami" in url]
+    assert len(inline_urls) == 6, f"Expected cleaned query to scan six pages, got {inline_urls}"
+    assert "&page=6" in inline_urls[-1], f"Expected page 6, got {inline_urls[-1]}"
+    assert [(b.language, b.extension) for b in inline] == [("Portuguese", "EPUB")], (
+        f"Expected the page-six Portuguese EPUB, got {[(b.title, b.language, b.extension) for b in inline]}"
+    )
+
+    requested.clear()
+    no_match = s.search(
+        "NoMatch",
+        preferred_language=["Portuguese"],
+        filter_mode="Strict",
+        max_results=5,
+        auto_field_fallback=False,
+    )
+    no_match_urls = [url for url in requested if "req=NoMatch" in url]
+    assert no_match == [] and len(no_match_urls) == 10, (
+        f"Expected no matches and a 10-page safety stop, got {len(no_match)} rows from {len(no_match_urls)} pages"
+    )
 
     # Table filter hides mismatched and blank language rows immediately
     dlg = dialog.LibgenDialog(gui=None)
@@ -643,8 +689,15 @@ def test_language_filter_and_pagination():
         for r in range(dlg.results_table.rowCount())
     }
     assert hidden_by_title == {"EN": True, "PT": False, "Blank": True}, f"Unexpected hidden map: {hidden_by_title}"
+    dlg.lang_combo.add_checkable_items(["PT"], ["PT"])
+    dlg.filter_results_table()
+    pt_alias_hidden = {
+        dlg.results_table.item(r, 0).text(): dlg.results_table.isRowHidden(r)
+        for r in range(dlg.results_table.rowCount())
+    }
+    assert pt_alias_hidden == hidden_by_title, f"PT alias did not preserve the Portuguese table filter: {pt_alias_hidden}"
     dlg.close()
-    print("  ✓ Language filter paginates, excludes blanks/mismatches, and filters table rows.")
+    print("  ✓ Language aliases, pagination, inline operators, and table filters verified.")
 
 
 def main():

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Improvements & fixes
+
+- Search queries now understand `lang:` and `ext:` qualifiers, normalize `PT` / `por` to Portuguese, and scan up to 10 filtered pages (enough for the reported six-page case).
+
 ## v2.0.3
 
 [Full release notes](docs/releases/v2.0.3.md)

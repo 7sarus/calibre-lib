@@ -25,7 +25,7 @@ A Calibre plugin that adds a toolbar button (`Ctrl+Shift+L`) for searching, queu
 ## Features
 
 - **Field-targeted search**: Search across all fields or narrow by title, author, series, publisher, year, or ISBN. Supports LibGen topic filters (fiction, sci-tech, papers, comics, magazines).
-- **Format and language filtering**: Prioritize or strictly require target formats (EPUB, PDF, MOBI, AZW3, DJVU) and languages.
+- **Format and language filtering**: Prioritize or strictly require target formats (EPUB, PDF, MOBI, AZW3, DJVU) and languages. Query qualifiers like `lang:por` and `ext:epub` are supported; filtered searches scan up to 10 pages.
 - **Mirror benchmarking and failover**: Measures latency and live bandwidth to pick the fastest responsive mirror. Automatically switches mirrors if an active download drops or stalls.
 - **Bulk queue**: Select multiple results (`Ctrl+Shift+A` or context menu) and run downloads sequentially in the background while keeping focus in the search box.
 - **Staged library import**: Downloads land in a staging directory first. A review dialog lets you inspect files and choose what to import or skip before touching your library.
